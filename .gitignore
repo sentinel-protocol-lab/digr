@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Virtual environments
+.venv/
+venv/
+env/
+test_env*/
+
+# IDE
+.vscode/
+.idea/
+# Claude Code (local tooling, not part of the product)
+.claude/
+CLAUDE.md
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Testing
+.pytest_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# Secrets (never commit)
+.env
+*.key
+license_keys.json
+
+# Dev-only scripts (not part of the distributed product)
+generate_meeting_pdf.py
+benchmark_audio.py
+scripts/check_activations.py
+_librosa_backup/
+
+# Dev/planning notes
+ANALYSIS_IMPROVEMENTS*.md

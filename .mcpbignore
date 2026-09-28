@@ -1,0 +1,49 @@
+# Virtual environments and caches
+.venv/
+venv/
+test_env*/
+# General guard: never bundle a venv's dependency dump, whatever the venv is named
+site-packages/
+__pycache__/
+*.pyc
+*.pyo
+
+# Git
+.git/
+.github/
+.gitignore
+
+# Docker (not needed in bundle)
+Dockerfile
+docker-compose.yml
+
+# Tests and dev files
+tests/
+*.test.py
+.ruff_cache/
+.pytest_cache/
+
+# Build artifacts
+dist/
+build/
+*.egg-info/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor files
+.vscode/
+.idea/
+
+# Dev-only project files
+CLAUDE.md
+generate_meeting_pdf.py
+build_mcpb.py
+benchmark_audio.py
+_librosa_backup/
+
+# Standalone installers (distributed separately alongside .mcpb)
+install.bat
+install.ps1
+install-mac.command

@@ -1,0 +1,99 @@
+{
+  "manifest_version": "0.4",
+  "name": "digr",
+  "display_name": "Digr",
+  "version": "1.3.1",
+  "description": "Search your sample library by describing what you want. BPM/key detection, MIDI reading, and AI-powered organisation across multiple libraries.",
+  "author": {
+    "name": "Sentinel Protocol Lab"
+  },
+  "license": "BUSL-1.1",
+  "server": {
+    "type": "uv",
+    "entry_point": "src/digr/__main__.py",
+    "mcp_config": {
+      "command": "uv",
+      "args": ["run", "--extra", "audio", "digr"]
+    }
+  },
+  "tools": [
+    {
+      "name": "search_samples",
+      "description": "Search for audio samples and MIDI files across all configured libraries"
+    },
+    {
+      "name": "search_samples_by_bpm",
+      "description": "Search samples and detect BPM for each result"
+    },
+    {
+      "name": "list_libraries",
+      "description": "Show configured sample library locations and status"
+    },
+    {
+      "name": "list_folders",
+      "description": "List top-level folders across all sample libraries"
+    },
+    {
+      "name": "count_samples_in_folder",
+      "description": "Count samples in a specific folder"
+    },
+    {
+      "name": "list_all_samples_in_folder",
+      "description": "List all samples in a folder"
+    },
+    {
+      "name": "analyze_sample",
+      "description": "Detect BPM and musical key of an audio sample"
+    },
+    {
+      "name": "read_midi",
+      "description": "Read a MIDI file and return notes in bar|beat format"
+    },
+    {
+      "name": "collect_samples",
+      "description": "Copy or move samples by keyword into a destination folder"
+    },
+    {
+      "name": "copy_samples",
+      "description": "Copy or move specific files by path into a destination folder"
+    },
+    {
+      "name": "collect_search_results",
+      "description": "Copy or move samples from last search results by number"
+    },
+    {
+      "name": "rename_with_metadata",
+      "description": "Rename samples by appending detected BPM and/or key"
+    },
+    {
+      "name": "undo_rename",
+      "description": "Reverse the most recent rename_with_metadata batch"
+    },
+    {
+      "name": "sort_samples",
+      "description": "Sort samples into categorized subfolders"
+    },
+    {
+      "name": "add_library",
+      "description": "Add a sample library path at runtime"
+    },
+    {
+      "name": "remove_library",
+      "description": "Remove a sample library by name"
+    }
+  ],
+  "user_config": {
+    "libraries": {
+      "type": "string",
+      "title": "Sample Library Paths",
+      "description": "JSON object mapping library names to paths, e.g. {\"My Samples\": \"/path/to/samples\"}. Leave empty for auto-detection.",
+      "required": false
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": {
+      "python": ">=3.11"
+    }
+  }
+}
