@@ -22,7 +22,8 @@ from digr.tools.organize import (
     collect_search_results,
     sort_samples,
 )
-from digr.tools.search import TRUNCATION_NOTE, search_samples
+from digr.tools import search as search_module
+from digr.tools.search import TRUNCATION_NOTE, search_samples, search_samples_by_bpm
 
 
 def _touch(folder: Path, names) -> list[Path]:
@@ -338,10 +339,15 @@ async def _assert_every_number_is_the_file_beside_it(text: str, tmp_path_factory
     collect_search_results copies a file with exactly that file's contents."""
     rebuilt = read_back(text)
     assert rebuilt, text
+    originals = {}
     for number, path in rebuilt.items():
         assert Path(path).is_file(), f"result {number} rebuilds to a path that does not exist: {path!r}"
+        originals[number] = Path(path).read_bytes()
+    # The check is only meaningful if no two files share contents.
+    assert len(set(originals.values())) == len(originals)
+    for number in rebuilt:
         copied = await _copy_by_number(number, tmp_path_factory.mktemp(f"copy_{number}"))
-        assert copied == path.encode(), f"result {number} copied a different file"
+        assert copied == originals[number], f"result {number} copied a different file"
     return rebuilt
 
 
@@ -545,3 +551,198 @@ async def test_sort_samples_sorts_only_full_matches(sections_library, tmp_path_f
 
     copied = sorted(f.name for f in destination.rglob("*") if f.is_file())
     assert copied == ["kick_808_a.wav", "kick_808_b.wav"]
+
+
+# ---------------------------------------------------------------------------
+# Tempo search
+# ---------------------------------------------------------------------------
+
+
+def _write_loop(path: Path, seed: int) -> None:
+    """A real, decodable 172 BPM loop (different seeds give different bytes)."""
+    import soundfile as sf
+
+    from tests.test_search import _synth_break_loop
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(str(path), _synth_break_loop(bpm=172.0, bars=4, seed=seed), 22050)
+
+
+@pytest.mark.asyncio
+async def test_tempo_search_without_a_range_numbers_mean_the_file_beside_them(
+    alternating_library, tmp_path_factory
+):
+    ranked = [p for p, _ in search_libraries("kick", 20).matches]
+
+    text = await search_samples_by_bpm("kick", max_results=20)
+
+    saved = [p for p, _ in get_last_search_results()]
+    assert saved != ranked  # guard: grouping really reordered the list
+    assert sorted(saved) == sorted(ranked)
+    await _assert_every_number_is_the_file_beside_it(text, tmp_path_factory)
+    assert text.startswith("Found samples matching 'kick' (showing 9 of 9):")
+    assert "Analyzing BPM" not in text
+    assert "Path:" not in text and "Folder:" not in text
+    assert text.endswith(COLLECT_HINT)
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_file_does_not_repeat_its_folder_in_the_tempo_search(
+    alternating_library,
+):
+    """The files here are not real audio, so every one fails to decode and its
+    error quotes its own full path."""
+    text = await search_samples_by_bpm("kick", max_results=20)
+
+    assert "Unable to detect" in text
+    for folder in ("Pack A/", "Pack B/", "Pack C /"):
+        assert text.count(f"{alternating_library}/{folder}") == 1
+    for path in alternating_library.rglob("*.wav"):
+        assert str(path) not in text
+
+
+@pytest.fixture
+def labelled_and_detected_library(tmp_path):
+    """Four labelled files (ranking alternates between two folders) and two
+    real loops with no tempo in the name, one in each folder."""
+    for folder in ("Shakers A", "Shakers B"):
+        _write_unique(tmp_path / folder, ["shaker_172.wav", "shaker_172_long.wav"])
+    _write_loop(tmp_path / "Shakers A" / "amen_chop_a.wav", seed=0)
+    _write_loop(tmp_path / "Shakers B" / "amen_chop_b.wav", seed=1)
+    set_libraries({"Test Library": tmp_path})
+    return tmp_path
+
+
+@pytest.mark.asyncio
+async def test_tempo_range_sections_number_on_and_every_number_is_the_file_beside_it(
+    labelled_and_detected_library, tmp_path_factory
+):
+    ranked = [
+        p
+        for p, _ in search_libraries(
+            "", 300, bpm_filter=BpmTarget(170.0, 178.0), allow_unlabelled=True
+        ).matches
+    ]
+
+    text = await search_samples_by_bpm("", min_bpm=170, max_bpm=178)
+
+    saved = [p for p, _ in get_last_search_results()]
+    assert len(saved) == 6
+    assert saved[:4] != ranked[:4]  # guard: the labelled section was regrouped
+    assert text.startswith(
+        "Found samples matching '' (170-178 BPM) (showing 6):\n\n"
+        "Labelled (170-178 BPM) (4 files)\n\n"
+    )
+    labelled_part, detected_part = text.split("Detected, not labelled", 1)
+    assert {Path(p).name for p in read_back(labelled_part).values()} == {
+        "shaker_172.wav", "shaker_172_long.wav",
+    }
+    assert sorted(read_back(labelled_part)) == [1, 2, 3, 4]
+    assert sorted(read_back(detected_part)) == [5, 6]
+    assert "worth auditioning (2 files)" in detected_part
+    await _assert_every_number_is_the_file_beside_it(text, tmp_path_factory)
+
+
+@pytest.mark.asyncio
+async def test_labelled_heading_says_how_many_of_the_total_are_shown(
+    labelled_and_detected_library,
+):
+    text = await search_samples_by_bpm("", min_bpm=170, max_bpm=178, max_results=3)
+
+    assert "Labelled (170-178 BPM) (3 of 4 files)" in text
+    assert "(showing 5):" in text
+
+
+@pytest.mark.asyncio
+async def test_a_range_search_finding_only_detected_files_says_so(tmp_path):
+    _write_loop(tmp_path / "Loops" / "amen_chop_a.wav", seed=0)
+    set_libraries({"Test Library": tmp_path})
+
+    text = await search_samples_by_bpm("", min_bpm=170, max_bpm=178)
+
+    assert "(170-178 BPM) (showing 1, found by detection):" in text
+    assert "Labelled" not in text
+
+
+@pytest.mark.asyncio
+async def test_labelled_total_and_unseen_matches_are_right_when_the_pool_overflows(
+    tmp_path_factory, monkeypatch
+):
+    _tempo_libraries(tmp_path_factory)
+    # 12 labelled in range + 7 unlabelled = 19 matches; the pool keeps only 10:
+    # 9 labelled and 1 unlabelled, so 6 unlabelled matches are never looked at.
+    monkeypatch.setattr(search_module, "CANDIDATE_POOL_SIZE", 10)
+
+    text = await search_samples_by_bpm("shaker", min_bpm=170, max_bpm=178, max_results=5)
+
+    assert "(170-178 BPM) (showing 5 of 12):" in text
+    assert "Checked 1 of 1 unlabelled candidates." in text
+    assert "Another 6 matches with no BPM in the name were not looked at." in text
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_said_about_unseen_matches_when_the_pool_held_them_all(
+    tmp_path_factory,
+):
+    _tempo_libraries(tmp_path_factory)
+
+    text = await search_samples_by_bpm("shaker", min_bpm=170, max_bpm=178, max_results=5)
+
+    assert "(showing 5 of 12)" in text
+    assert "not looked at" not in text
+
+
+@pytest.mark.asyncio
+async def test_a_range_search_cut_short_says_at_least(tmp_path_factory, monkeypatch):
+    _tempo_libraries(tmp_path_factory)
+    monkeypatch.setattr(_shared, "SEARCH_DEADLINE_SECONDS", 0.0)
+
+    text = await search_samples_by_bpm("shaker", min_bpm=170, max_bpm=178)
+
+    assert "of at least" in text
+    assert TRUNCATION_NOTE in text
+
+
+@pytest.mark.asyncio
+async def test_a_tempo_search_without_a_range_cut_short_says_at_least(
+    alternating_library, monkeypatch
+):
+    monkeypatch.setattr(_shared, "SEARCH_DEADLINE_SECONDS", 0.0)
+
+    text = await search_samples_by_bpm("kick")
+
+    assert "of at least" in text
+
+
+@pytest.mark.asyncio
+async def test_unseen_matches_are_reported_when_the_pool_held_no_unlabelled_file(
+    tmp_path_factory, monkeypatch
+):
+    _tempo_libraries(tmp_path_factory)
+    # 6 slots, filled by the 12 labelled files: none of the 7 unlabelled matches
+    # were looked at, and there is no "checked" line to add "another" to.
+    monkeypatch.setattr(search_module, "CANDIDATE_POOL_SIZE", 6)
+
+    text = await search_samples_by_bpm("shaker", min_bpm=170, max_bpm=178, max_results=5)
+
+    assert "7 matches with no BPM in the name were not looked at." in text
+    assert "Another 7" not in text
+    assert "Checked" not in text
+
+
+@pytest.mark.asyncio
+async def test_a_search_that_confirms_nothing_still_reports_unseen_matches(
+    tmp_path, monkeypatch
+):
+    _touch(tmp_path / "Shakers", [f"shaker_plain_{i}.wav" for i in range(5)])
+    set_libraries({"Test Library": tmp_path})
+    monkeypatch.setattr(search_module, "CANDIDATE_POOL_SIZE", 2)
+
+    text = await search_samples_by_bpm("shaker", min_bpm=170, max_bpm=178)
+
+    assert text.startswith(
+        "No confirmed matches for 'shaker' (170-178 BPM). Checked 2 of 2 "
+        "unlabelled candidates, none confirmed a tempo in range."
+    )
+    assert text.endswith("Another 3 matches with no BPM in the name were not looked at.")
+    assert get_last_search_results() == []

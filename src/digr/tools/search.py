@@ -278,18 +278,12 @@ class _ResultRow(NamedTuple):
     path: str
     library_name: str
     filename: str
-    folder: str
     bpm_line: str
 
 
-def _render_row(index: int, row: _ResultRow) -> str:
-    return (
-        f"{index}. {row.filename}\n"
-        f"   BPM: {row.bpm_line}\n"
-        f"   Library: {row.library_name}\n"
-        f"   Folder: {row.folder}\n"
-        f"   Path: {row.path}\n\n"
-    )
+def _listed(rows: list[_ResultRow]) -> list[ListedFile]:
+    """Rows as the shared list prints them: the tempo is the file's detail."""
+    return [ListedFile(r.path, r.library_name, f"BPM: {r.bpm_line}") for r in rows]
 
 
 def _confirm_labelled(
@@ -297,7 +291,6 @@ def _confirm_labelled(
 ) -> _ResultRow:
     """Detect a labelled-in-range match only to confirm it."""
     filename = Path(path).name
-    folder = Path(path).parent.name
     if is_ableton_compressed_aiff(path):
         # Never worth a decode attempt -- it can only ever fail -- but the
         # filename label is still real information, so the match stays, with
@@ -309,7 +302,7 @@ def _confirm_labelled(
             bpm_line = _format_bpm_line(tempo, duration, label, source, detected)
         except Exception as e:
             bpm_line = f"Unable to detect ({e})"
-    return _ResultRow(path, library_name, filename, folder, bpm_line)
+    return _ResultRow(path, library_name, filename, bpm_line)
 
 
 def _discover_unlabelled(
@@ -378,9 +371,7 @@ def _discover_unlabelled(
         if fit is not None:
             admitted = fit[1]
         line = _format_detected_line(tempo, admitted, factor, fit)
-        rows.append(
-            _ResultRow(path, library_name, filename, Path(path).parent.name, line)
-        )
+        rows.append(_ResultRow(path, library_name, filename, line))
     return rows, considered_count
 
 
@@ -476,14 +467,9 @@ async def _search_by_bpm_no_range(keyword: str, max_results: int, audio) -> str:
             return f"No samples found matching '{keyword}' yet.\n{TRUNCATION_NOTE}"
         return f"No samples found matching '{keyword}' across all libraries"
 
-    set_last_search_results(matches)
-
-    result = f"Found {len(matches)} samples matching '{keyword}':\n"
-    result += "Analyzing BPM (this may take a moment)...\n\n"
-
-    for i, (path, library_name) in enumerate(matches, 1):
+    rows: list[_ResultRow] = []
+    for path, library_name in matches:
         filename = Path(path).name
-        folder = Path(path).parent.name
 
         if is_ableton_compressed_aiff(path):
             bpm_line = f"{UNREADABLE_AIFF_CODEC_REASON} — can't detect BPM"
@@ -494,14 +480,23 @@ async def _search_by_bpm_no_range(keyword: str, max_results: int, audio) -> str:
             except Exception as e:
                 bpm_line = f"Unable to detect ({e})"
 
-        result += _render_row(i, _ResultRow(path, library_name, filename, folder, bpm_line))
+        rows.append(_ResultRow(path, library_name, filename, bpm_line))
 
+    text, shown = render_files(_listed(rows))
+    # What render_files printed, in the order it printed it -- not `matches`,
+    # which the grouping reorders.
+    set_last_search_results(shown)
+
+    sections = [
+        f"Found samples matching '{keyword}' "
+        f"({showing(len(rows), outcome.total_matches, outcome.deadline_reached)}):",
+        text,
+    ]
     if outcome.deadline_reached:
-        result += f"{TRUNCATION_NOTE}\n\n"
+        sections.append(TRUNCATION_NOTE)
+    sections.append(COLLECT_HINT)
 
-    result += "Use collect_search_results with the result numbers above to copy/move files to a folder."
-
-    return result
+    return "\n\n".join(sections)
 
 
 async def _search_by_bpm_ranged(
@@ -553,61 +548,96 @@ async def _search_by_bpm_ranged(
         audio, unlabelled_pool, target
     )
 
-    # Both sections in DISPLAYED order -- collect_search_results indexes into
-    # this cache, so a mismatch here would copy the wrong file.
-    set_last_search_results(
-        [(r.path, r.library_name) for r in labelled_rows + unlabelled_rows]
-    )
+    # Matches with no BPM in the name that the candidate pool left out. The
+    # pool holds the best-ranked files and every labelled one outranks every
+    # unlabelled one, so a big labelled set can crowd the unlabelled out of
+    # the pool entirely. These were never looked at, and the reply says so.
+    unlabelled_total = outcome.total_matches - outcome.labelled_total
+    unlabelled_in_pool = len(pool) - len(labelled_pool)
+    not_looked_at = unlabelled_total - unlabelled_in_pool
+    left_out_note = ""
+    if not_looked_at > 0:
+        left_out_note = (
+            f"{'Another ' if total_candidates > 0 else ''}{not_looked_at} matches "
+            "with no BPM in the name were not looked at."
+        )
+        left_out_note = left_out_note[:1].upper() + left_out_note[1:]
 
     if not labelled_rows and not unlabelled_rows:
+        set_last_search_results([])
         if total_candidates > 0:
-            return (
+            message = (
                 f"No confirmed matches for '{keyword}'{range_note}. Checked "
                 f"{considered_count} of {total_candidates} unlabelled candidates, "
                 f"none confirmed a tempo in range."
             )
+            return f"{message}\n{left_out_note}" if left_out_note else message
         return f"No samples found matching '{keyword}'{range_note} across all libraries"
 
-    result = (
-        f"Found {len(labelled_rows) + len(unlabelled_rows)} samples "
-        f"matching '{keyword}'{range_note}:\n"
-        "Analyzing BPM (this may take a moment)...\n\n"
-    )
+    at_least = outcome.deadline_reached
+    total_shown = len(labelled_rows) + len(unlabelled_rows)
+    if not unlabelled_rows:
+        shown_phrase = showing(len(labelled_rows), outcome.labelled_total, at_least)
+    elif not labelled_rows:
+        shown_phrase = f"{showing(len(unlabelled_rows))}, found by detection"
+    else:
+        shown_phrase = showing(total_shown)
 
-    # Only split into headed sections once the unlabelled section actually
-    # has something to show -- the common labelled-only case keeps the exact
-    # single-section layout.
+    sections = [f"Found samples matching '{keyword}'{range_note} ({shown_phrase}):"]
+    shown: list[tuple[str, str]] = []
+
+    # Only split into headed sections once both have something to show -- the
+    # common labelled-only case keeps the single-section layout.
     show_headers = bool(labelled_rows) and bool(unlabelled_rows)
-    i = 0
     if labelled_rows:
         if show_headers:
-            result += f"Labelled{range_note} ({len(labelled_rows)} files)\n"
-        for row in labelled_rows:
-            i += 1
-            result += _render_row(i, row)
+            if len(labelled_rows) == outcome.labelled_total and not at_least:
+                count_phrase = f"{len(labelled_rows)} files"
+            else:
+                bound = (
+                    f"at least {outcome.labelled_total}"
+                    if at_least
+                    else outcome.labelled_total
+                )
+                count_phrase = f"{len(labelled_rows)} of {bound} files"
+            sections.append(f"Labelled{range_note} ({count_phrase})")
+        text, section_shown = render_files(_listed(labelled_rows))
+        sections.append(text)
+        shown += section_shown
     if unlabelled_rows:
         if show_headers:
-            result += (
+            sections.append(
                 f"Detected, not labelled — worth auditioning "
-                f"({len(unlabelled_rows)} files)\n"
+                f"({len(unlabelled_rows)} files)"
             )
-        for row in unlabelled_rows:
-            i += 1
-            result += _render_row(i, row)
+        text, section_shown = render_files(
+            _listed(unlabelled_rows), start=len(shown) + 1
+        )
+        sections.append(text)
+        shown += section_shown
 
+    # What render_files printed, in printed order, across both sections --
+    # collect_search_results indexes into this, and the grouping reorders each
+    # section, so the rows' own order would copy the wrong file.
+    set_last_search_results(shown)
+
+    notes: list[str] = []
     if total_candidates > 0:
         truncated = considered_count < total_candidates
-        result += (
+        notes.append(
             f"Checked {considered_count} of {total_candidates} unlabelled "
-            f"candidates{' (detection budget reached)' if truncated else ''}.\n\n"
+            f"candidates{' (detection budget reached)' if truncated else ''}."
         )
+    if left_out_note:
+        notes.append(left_out_note)
+    if notes:
+        sections.append("\n".join(notes))
 
     if outcome.deadline_reached:
-        result += f"{TRUNCATION_NOTE}\n\n"
+        sections.append(TRUNCATION_NOTE)
+    sections.append(COLLECT_HINT)
 
-    result += "Use collect_search_results with the result numbers above to copy/move files to a folder."
-
-    return result
+    return "\n\n".join(sections)
 
 
 async def search_samples_by_bpm(
