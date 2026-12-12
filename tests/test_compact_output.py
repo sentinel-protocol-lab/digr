@@ -906,7 +906,7 @@ async def test_listing_and_count_agree_on_names_ending_in_capitals(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Review round: listing sort, saved order per section, "nothing found" replies
+# Listing sort keys, saved order per section, "nothing found" replies
 # ---------------------------------------------------------------------------
 
 
@@ -922,7 +922,7 @@ def _cut_short(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_listing_copes_with_a_folder_named_like_another_plus_digits(tmp_path):
-    """"Kicks" and "Kicks2" used to be compared as text against a number."""
+    """A folder named like another plus digits ("Kicks", "Kicks2") sorts without error."""
     for folder in ("Kicks", "Kicks2", "Kicks 10", "Kicks 9"):
         _touch(tmp_path / "Box" / folder, ["a.wav"])
     set_libraries({"Test Library": tmp_path})
