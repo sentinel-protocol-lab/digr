@@ -41,14 +41,22 @@ _DIGIT_RUNS = re.compile(r"(\d+)")
 def _natural_key(text: str) -> tuple:
     """Sort key that reads digit runs as numbers: "Loop 2" before "Loop 10".
 
-    Case-insensitive, and ends with the original text so two names that differ
-    only in case or leading zeros still sort the same way every time.
+    Case-insensitive. The original text is the tie-break, so two names that
+    differ only in case or leading zeros still sort the same way every time.
+
+    The split gives text and digit runs in strict alternation, text first, so
+    two ``parts`` tuples always hold the same kind of value at the same
+    position and can be compared. The tie-break therefore sits OUTSIDE them:
+    appended to ``parts`` it would be compared against a number whenever one
+    name is another plus digits ("Kicks" and "Kicks2"). ``isdecimal`` is what
+    ``\\d`` matches; ``isdigit`` also accepts characters like a superscript 2,
+    which ``int`` rejects.
     """
     parts = tuple(
-        int(piece) if piece.isdigit() else piece
+        int(piece) if piece.isdecimal() else piece
         for piece in _DIGIT_RUNS.split(text.lower())
     )
-    return parts + (text,)
+    return parts, text
 
 
 async def list_libraries() -> str:
@@ -261,6 +269,13 @@ async def list_all_samples_in_folder(folder_name: str, max_results: int = 100) -
 
     if not found:
         set_last_search_results([])
+        if cut_short:
+            # The ceiling can fire on a junk file before any sample is seen;
+            # "nothing here" would then read as a complete answer.
+            return (
+                f"No samples found in folder '{folder_name}' yet.\n"
+                f"{LISTING_TRUNCATION_NOTE}"
+            )
         return f"No samples found in folder '{folder_name}' across any library"
 
     found.sort(key=lambda entry: entry[0])

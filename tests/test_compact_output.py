@@ -4,6 +4,7 @@ always mean the file printed beside them.
 Every library here is built in a temporary folder with made-up names.
 """
 
+import dataclasses
 import re
 from pathlib import Path, PureWindowsPath
 
@@ -15,6 +16,7 @@ from digr.tools._query import BpmTarget
 from digr.tools._shared import (
     get_last_search_results,
     search_libraries,
+    set_last_search_results,
     set_libraries,
 )
 from digr.tools.organize import (
@@ -901,3 +903,324 @@ async def test_listing_and_count_agree_on_names_ending_in_capitals(tmp_path):
     assert "MIDI files: 1" in count
     assert "Grand Total: 5 files" in count
     assert "(showing 5 of 5)" in listing
+
+
+# ---------------------------------------------------------------------------
+# Review round: listing sort, saved order per section, "nothing found" replies
+# ---------------------------------------------------------------------------
+
+
+def _cut_short(monkeypatch):
+    """Make every search in the search module report that its time limit fired."""
+    real = search_module.search_libraries
+
+    def wrapper(*args, **kwargs):
+        return dataclasses.replace(real(*args, **kwargs), deadline_reached=True)
+
+    monkeypatch.setattr(search_module, "search_libraries", wrapper)
+
+
+@pytest.mark.asyncio
+async def test_listing_copes_with_a_folder_named_like_another_plus_digits(tmp_path):
+    """"Kicks" and "Kicks2" used to be compared as text against a number."""
+    for folder in ("Kicks", "Kicks2", "Kicks 10", "Kicks 9"):
+        _touch(tmp_path / "Box" / folder, ["a.wav"])
+    set_libraries({"Test Library": tmp_path})
+    set_last_search_results([("/old/search/result.wav", "Test Library")])
+
+    text = await list_all_samples_in_folder("Box")
+
+    assert "(showing 4 of 4)" in text
+    assert [Path(p).parent.name for p, _ in get_last_search_results()] == [
+        "Kicks", "Kicks2", "Kicks 9", "Kicks 10",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_listing_copes_with_a_file_named_like_another_plus_digits(tmp_path):
+    _touch(tmp_path / "Box", ["kick.wav", "kick.wav2.wav", "kick.wav10.wav"])
+    set_libraries({"Test Library": tmp_path})
+
+    text = await list_all_samples_in_folder("Box")
+
+    assert "(showing 3 of 3)" in text
+
+
+@pytest.mark.asyncio
+async def test_listing_copes_with_a_superscript_digit_in_a_name(tmp_path):
+    """A character like a superscript 2 is a "digit" to Python but not a number."""
+    _touch(tmp_path / "Box" / "Vol 1\u00b2", ["Loop 1\u00b23.wav", "Loop 2.wav"])
+    set_libraries({"Test Library": tmp_path})
+
+    text = await list_all_samples_in_folder("Box")
+
+    assert "(showing 2 of 2)" in text
+
+
+@pytest.mark.asyncio
+async def test_listing_sorts_ignoring_capitals(tmp_path):
+    _touch(tmp_path / "Box", ["a_one.wav", "B_two.wav", "c_three.wav"])
+    set_libraries({"Test Library": tmp_path})
+
+    await list_all_samples_in_folder("Box")
+
+    assert [Path(p).name for p, _ in get_last_search_results()] == [
+        "a_one.wav", "B_two.wav", "c_three.wav",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_listing_stops_reading_when_the_time_limit_fires(tmp_path, monkeypatch):
+    _touch(tmp_path / "Big", [f"Loop {i}.wav" for i in range(1, 21)])
+    set_libraries({"Test Library": tmp_path})
+    monkeypatch.setattr(_shared, "SEARCH_DEADLINE_SECONDS", 0.0)
+
+    text = await list_all_samples_in_folder("Big")
+
+    # One file was read, then the walk stopped: the count says exactly that.
+    assert "(showing 1 of at least 1)" in text
+
+
+@pytest.mark.asyncio
+async def test_a_listing_cut_short_before_any_sample_does_not_say_nothing_is_there(
+    tmp_path, monkeypatch
+):
+    """The limit can fire on a junk sidecar file before a real sample is seen."""
+    (tmp_path / "Box").mkdir()
+    (tmp_path / "Box" / "._sidecar.wav").write_bytes(b"\x00\x05\x16\x07")
+    set_libraries({"Test Library": tmp_path})
+    monkeypatch.setattr(_shared, "SEARCH_DEADLINE_SECONDS", 0.0)
+
+    text = await list_all_samples_in_folder("Box")
+
+    assert "No samples found in folder 'Box' yet." in text
+    assert LISTING_TRUNCATION_NOTE in text
+    assert "across any library" not in text
+
+
+# --- The saved order is the printed order in EACH section ---
+
+
+@pytest.fixture
+def alternating_near_misses_library(tmp_path):
+    """One full match, and near misses whose ranking alternates between folders."""
+    _write_unique(tmp_path / "Pack A", ["kick_808.wav"])
+    _write_unique(tmp_path / "Pack A", ["kick_a.wav", "kick_aa.wav"])
+    _write_unique(tmp_path / "Pack B", ["kick_b.wav", "kick_bb.wav"])
+    set_libraries({"Test Library": tmp_path})
+    return tmp_path
+
+
+@pytest.mark.asyncio
+async def test_near_miss_numbers_mean_the_file_beside_them(
+    alternating_near_misses_library, tmp_path_factory
+):
+    ranked_near = [
+        p for p, _ in search_libraries("kick 808", 100, allow_partial=True).near_misses
+    ]
+
+    text = await search_samples("kick 808")
+
+    saved_near = [p for p, _ in get_last_search_results()][1:]
+    assert len(ranked_near) == 4
+    # Guard: the near-miss section really was regrouped.
+    assert saved_near != ranked_near
+    assert sorted(saved_near) == sorted(ranked_near)
+    await _assert_every_number_is_the_file_beside_it(text, tmp_path_factory)
+
+
+@pytest.fixture
+def alternating_detected_library(tmp_path):
+    """Four real loops with no tempo in the name; the ranking alternates folders."""
+    _write_loop(tmp_path / "Pack A" / "amen_a.wav", seed=0)
+    _write_loop(tmp_path / "Pack B" / "amen_b.wav", seed=1)
+    _write_loop(tmp_path / "Pack A" / "amen_aa.wav", seed=2)
+    _write_loop(tmp_path / "Pack B" / "amen_bb.wav", seed=3)
+    set_libraries({"Test Library": tmp_path})
+    return tmp_path
+
+
+@pytest.mark.asyncio
+async def test_detected_section_numbers_mean_the_file_beside_them(
+    alternating_detected_library, tmp_path_factory
+):
+    ranked = [
+        p
+        for p, _ in search_libraries(
+            "", 300, bpm_filter=BpmTarget(170.0, 178.0), allow_unlabelled=True
+        ).matches
+    ]
+
+    text = await search_samples_by_bpm("", min_bpm=170, max_bpm=178)
+
+    saved = [p for p, _ in get_last_search_results()]
+    assert len(ranked) == 4 and len(saved) == 4
+    assert saved != ranked  # guard: the detected section was regrouped
+    assert sorted(saved) == sorted(ranked)
+    await _assert_every_number_is_the_file_beside_it(text, tmp_path_factory)
+
+
+# --- An empty reply clears the saved list, in every tool that can give one ---
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "empty_search",
+    [
+        lambda: search_samples("nonexistent_xyzzy"),
+        lambda: search_samples_by_bpm("nonexistent_xyzzy"),
+        lambda: search_samples_by_bpm("nonexistent_xyzzy", min_bpm=170, max_bpm=178),
+    ],
+    ids=["search", "tempo without a range", "tempo with a range"],
+)
+async def test_a_search_with_no_results_clears_the_saved_list(
+    drums_library, empty_search
+):
+    await search_samples("kick")
+    assert get_last_search_results()
+
+    text = await empty_search()
+
+    assert "No samples found" in text
+    assert get_last_search_results() == []
+
+
+# --- "at least" and the time-limit note survive in every layout ---
+
+
+@pytest.mark.asyncio
+async def test_near_miss_section_says_at_least_when_cut_short(
+    sections_library, monkeypatch
+):
+    _cut_short(monkeypatch)
+
+    text = await search_samples("kick 808")
+
+    assert (
+        "Near misses — at least 4 files matched 'kick' but not '808' "
+        "(showing 4 of at least 4):"
+    ) in text
+
+
+@pytest.mark.asyncio
+async def test_labelled_heading_says_at_least_when_cut_short(
+    labelled_and_detected_library, monkeypatch
+):
+    _cut_short(monkeypatch)
+
+    text = await search_samples_by_bpm("", min_bpm=170, max_bpm=178)
+
+    assert "Labelled (170-178 BPM) (4 of at least 4 files)" in text
+
+
+@pytest.mark.asyncio
+async def test_tempo_search_without_a_range_carries_the_time_limit_note(
+    alternating_library, monkeypatch
+):
+    _cut_short(monkeypatch)
+
+    text = await search_samples_by_bpm("kick")
+
+    assert TRUNCATION_NOTE in text
+
+
+@pytest.mark.asyncio
+async def test_no_confirmed_matches_reply_carries_the_time_limit_note(
+    tmp_path, monkeypatch
+):
+    _touch(tmp_path / "Shakers", [f"shaker_plain_{i}.wav" for i in range(3)])
+    set_libraries({"Test Library": tmp_path})
+    _cut_short(monkeypatch)
+
+    text = await search_samples_by_bpm("shaker", min_bpm=170, max_bpm=178)
+
+    assert text.startswith("No confirmed matches for 'shaker' (170-178 BPM).")
+    assert text.endswith(TRUNCATION_NOTE)
+
+
+@pytest.mark.asyncio
+async def test_one_unseen_match_is_worded_in_the_singular(tmp_path, monkeypatch):
+    _touch(tmp_path / "Shakers", [f"shaker_plain_{i}.wav" for i in range(3)])
+    set_libraries({"Test Library": tmp_path})
+    monkeypatch.setattr(search_module, "CANDIDATE_POOL_SIZE", 2)
+
+    text = await search_samples_by_bpm("shaker", min_bpm=170, max_bpm=178)
+
+    assert text.endswith("Another 1 match with no BPM in the name was not looked at.")
+
+
+@pytest.mark.asyncio
+async def test_unseen_count_is_a_minimum_when_the_search_was_cut_short(
+    tmp_path, monkeypatch
+):
+    _touch(tmp_path / "Shakers", [f"shaker_plain_{i}.wav" for i in range(5)])
+    set_libraries({"Test Library": tmp_path})
+    monkeypatch.setattr(search_module, "CANDIDATE_POOL_SIZE", 2)
+    _cut_short(monkeypatch)
+
+    text = await search_samples_by_bpm("shaker", min_bpm=170, max_bpm=178)
+
+    assert "At least another 3 matches with no BPM in the name were not looked at." in text
+
+
+@pytest.mark.asyncio
+async def test_a_pool_of_undecodable_files_still_reports_the_matches_left_out(
+    tmp_path, monkeypatch, write_ableton_aifc
+):
+    """The pool holds four files no detector can read, so nothing is decoded and
+    nothing is offered; five ordinary files sit outside it, unseen."""
+    (tmp_path / "Loops").mkdir()
+    for i in range(4):
+        write_ableton_aifc(tmp_path / "Loops" / f"x{i}.aif")
+    _touch(tmp_path / "Loops", [f"plain_loop_wav_{i}.wav" for i in range(5)])
+    set_libraries({"Test Library": tmp_path})
+    monkeypatch.setattr(search_module, "CANDIDATE_POOL_SIZE", 4)
+
+    text = await search_samples_by_bpm("", min_bpm=170, max_bpm=178)
+
+    assert text.startswith("No samples found matching '' (170-178 BPM)")
+    assert text.endswith("5 matches with no BPM in the name were not looked at.")
+
+
+# --- Names, paths and copy order ---
+
+
+def test_a_mac_name_containing_a_backslash_is_not_taken_for_a_windows_path():
+    path = f"{LIB}/Pack A/kick\\01.wav"
+
+    text, _ = render_files([ListedFile(path, "Test Library")])
+
+    assert text.splitlines()[0] == f"[Test Library] {LIB}/Pack A/"
+    assert text.splitlines()[1] == "1. kick\\01.wav"
+
+
+def test_error_text_that_python_quotes_with_escapes_loses_the_full_path():
+    """soundfile quotes the path with repr(): a Windows path comes out with every
+    backslash doubled, and a path holding both kinds of quote mark gets escapes."""
+    windows = str(PureWindowsPath("C:/Test Library/Pack A/broken.wav"))
+    quoted = f"{LIB}/It's \"Pack\"/broken.wav"
+    files = [
+        ListedFile(windows, "Test Library", f"Unable to detect (Error opening {windows!r}: x)"),
+        ListedFile(quoted, "Test Library", f"Unable to detect (Error opening {quoted!r}: x)"),
+    ]
+    assert repr(quoted)[1:-1] != quoted  # the fixture really does escape
+
+    text, _ = render_files(files)
+
+    assert text.count("Pack A") == 1
+    assert text.count("It's") == 1
+    assert text.count("Error opening 'broken.wav'") == 2
+
+
+@pytest.mark.asyncio
+async def test_collect_samples_previews_the_same_files_in_the_same_order(
+    tmp_path, tmp_path_factory
+):
+    _touch(tmp_path / "Pack A", [f"kick_{i:02d}.wav" for i in range(60)])
+    set_libraries({"Test Library": tmp_path})
+    destination = tmp_path_factory.mktemp("preview_destination")
+
+    preview = await collect_samples("kick", str(destination), max_results=5)
+
+    listed = [line.strip() for line in preview.splitlines() if line.strip()[:1].isdigit()]
+    assert listed == [f"{n}. kick_{n - 1:02d}.wav (Test Library)" for n in range(1, 6)]

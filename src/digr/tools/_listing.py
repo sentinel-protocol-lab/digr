@@ -68,9 +68,12 @@ def _one_line(detail: str, path: str, name: str) -> str:
     """Squeeze ``detail`` onto one line and drop the file's own full path from it.
 
     A decode failure quotes the path it tried to open, which the folder line
-    above has already given in full.
+    above has already given in full. Python quotes it with ``repr``, which
+    doubles every backslash (a Windows path) and escapes a quote mark, so that
+    spelling is replaced too.
     """
-    return " ".join(detail.replace(path, name).split())
+    cleaned = detail.replace(path, name).replace(repr(path)[1:-1], name)
+    return " ".join(cleaned.split())
 
 
 def render_files(

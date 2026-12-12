@@ -562,9 +562,14 @@ async def _search_by_bpm_ranged(
     not_looked_at = unlabelled_total - unlabelled_in_pool
     left_out_note = ""
     if not_looked_at > 0:
+        # A search the time limit cut short has only a floor for this count.
+        lead = "at least " if outcome.deadline_reached else ""
+        if total_candidates > 0:
+            lead += "another "
+        noun, verb = ("match", "was") if not_looked_at == 1 else ("matches", "were")
         left_out_note = (
-            f"{'Another ' if total_candidates > 0 else ''}{not_looked_at} matches "
-            "with no BPM in the name were not looked at."
+            f"{lead}{not_looked_at} {noun} with no BPM in the name {verb} "
+            "not looked at."
         )
         left_out_note = left_out_note[:1].upper() + left_out_note[1:]
 
@@ -576,8 +581,18 @@ async def _search_by_bpm_ranged(
                 f"{considered_count} of {total_candidates} unlabelled candidates, "
                 f"none confirmed a tempo in range."
             )
-            return f"{message}\n{left_out_note}" if left_out_note else message
-        return f"No samples found matching '{keyword}'{range_note} across all libraries"
+        else:
+            message = (
+                f"No samples found matching '{keyword}'{range_note} across all "
+                "libraries"
+            )
+        # Matches the pool left out, and a search cut short, change what
+        # "nothing found" means, so neither may be dropped from this reply.
+        if left_out_note:
+            message += f"\n{left_out_note}"
+        if outcome.deadline_reached:
+            message += f"\n{TRUNCATION_NOTE}"
+        return message
 
     at_least = outcome.deadline_reached
     total_shown = len(labelled_rows) + len(unlabelled_rows)
