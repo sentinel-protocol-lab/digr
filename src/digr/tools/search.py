@@ -381,6 +381,11 @@ async def search_samples(keyword: str, max_results: int = 100) -> str:
     Matches keywords against the full file path including folder names.
     Multiple keywords are matched independently (all must appear).
     Results are balanced across libraries.
+
+    Results are grouped by folder: each folder is printed once with its full
+    path, and a file's full path is the folder line above it plus its name.
+    The header gives the real total ("showing 100 of 422"). Use the result
+    numbers with collect_search_results.
     """
     outcome = search_libraries(keyword, max_results, allow_partial=True)
     matches = outcome.matches
@@ -665,6 +670,10 @@ async def search_samples_by_bpm(
     Without a range, every match is detected and shown as before. Recommended
     5-20 results for speed. Results are balanced across all configured
     libraries.
+
+    Results are grouped by folder, with each folder's full path printed once;
+    a file's full path is the folder line above it plus its name. Use the
+    result numbers with collect_search_results.
     """
     bpm_filter = _resolve_bpm_filter(min_bpm, max_bpm)
     effective_range = bpm_filter
