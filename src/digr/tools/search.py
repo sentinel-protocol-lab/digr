@@ -17,6 +17,7 @@ from ._query import (
     file_tokens,
     is_ableton_compressed_aiff,
     is_one_shot_duration,
+    label_bpm,
     parse_query,
 )
 from ._shared import (
@@ -245,18 +246,11 @@ def _format_detected_line(
 def _label_bpm(path: str, library_name: str, target: BpmTarget) -> float | None:
     """The in-range number that satisfied a tempo filter, for display.
 
-    Re-running the strict ``extract_bpm_from_filename`` here would miss bare
-    "_174_" labels (no literal "bpm" token) -- exactly the files the range
-    filter exists to catch. So this reads the SAME loose hint/number tokens
-    the matcher used: the filename BPM hint if it's in range, else any
-    in-range number token from the filename or folder.
+    The rule itself lives in ``_query.label_bpm`` so the search's total count
+    of labelled files uses exactly the same one.
     """
     root = get_libraries().get(library_name)
-    bag = file_tokens(path, root=root)
-    if bag.bpm_hint is not None and target.contains(bag.bpm_hint):
-        return bag.bpm_hint
-    in_range = sorted(n for n in bag.numbers if target.contains(n))
-    return float(in_range[0]) if in_range else None
+    return label_bpm(file_tokens(path, root=root), target)
 
 
 def _decode_and_detect(audio, path: str, filename: str):
