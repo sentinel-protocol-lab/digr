@@ -9,9 +9,20 @@ from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from digr.tools._listing import ListedFile, render_files, showing
+from digr.tools import _shared
+from digr.tools._listing import COLLECT_HINT, ListedFile, render_files, showing
 from digr.tools._query import BpmTarget
-from digr.tools._shared import search_libraries, set_libraries
+from digr.tools._shared import (
+    get_last_search_results,
+    search_libraries,
+    set_libraries,
+)
+from digr.tools.organize import (
+    collect_samples,
+    collect_search_results,
+    sort_samples,
+)
+from digr.tools.search import TRUNCATION_NOTE, search_samples
 
 
 def _touch(folder: Path, names) -> list[Path]:
@@ -21,6 +32,18 @@ def _touch(folder: Path, names) -> list[Path]:
     for name in names:
         path = folder / name
         path.write_bytes(b"RIFF" + b"\x00" * 40)
+        made.append(path)
+    return made
+
+
+def _write_unique(folder: Path, names) -> list[Path]:
+    """Create files whose CONTENT is their own path, so a copy of the wrong file
+    is detectable by reading it back."""
+    folder.mkdir(parents=True, exist_ok=True)
+    made = []
+    for name in names:
+        path = folder / name
+        path.write_bytes(str(path).encode())
         made.append(path)
     return made
 
@@ -295,3 +318,230 @@ def test_showing_says_at_least_when_the_search_was_cut_short():
 
 def test_showing_without_a_total_says_only_how_many():
     assert showing(5) == "showing 5"
+
+
+# ---------------------------------------------------------------------------
+# search_samples: a result number always means the file printed beside it
+# ---------------------------------------------------------------------------
+
+
+async def _copy_by_number(number: int, destination: Path) -> bytes:
+    """Copy result ``number`` with the real tool and return what was copied."""
+    reply = await collect_search_results(str(number), str(destination), confirm=True)
+    assert "copied 1/1" in reply.lower(), reply
+    (copied,) = list(destination.iterdir())
+    return copied.read_bytes()
+
+
+async def _assert_every_number_is_the_file_beside_it(text: str, tmp_path_factory):
+    """For every printed number: the path rebuilt from the text exists, and
+    collect_search_results copies a file with exactly that file's contents."""
+    rebuilt = read_back(text)
+    assert rebuilt, text
+    for number, path in rebuilt.items():
+        assert Path(path).is_file(), f"result {number} rebuilds to a path that does not exist: {path!r}"
+        copied = await _copy_by_number(number, tmp_path_factory.mktemp(f"copy_{number}"))
+        assert copied == path.encode(), f"result {number} copied a different file"
+    return rebuilt
+
+
+@pytest.fixture
+def alternating_library(tmp_path):
+    """Ranking alternates between folders; one folder name ends in a space.
+
+    Equal scores are ordered by path length, so the engine ranks the files
+    Pack A, Pack B, Pack C, Pack A, ... while the printed layout has to group
+    them. "kick.wav" exists in every folder with different contents.
+    """
+    for folder in ("Pack A", "Pack B", "Pack C "):
+        _write_unique(tmp_path / folder, ["kick.wav", "kick_01.wav", "kick_0001.wav"])
+    set_libraries({"Test Library": tmp_path})
+    return tmp_path
+
+
+@pytest.mark.asyncio
+async def test_search_numbers_mean_the_file_beside_them(
+    alternating_library, tmp_path_factory
+):
+    ranked = [p for p, _ in search_libraries("kick", 100, allow_partial=True).matches]
+
+    text = await search_samples("kick")
+
+    saved = [p for p, _ in get_last_search_results()]
+    # Guard: the printed order really differs from the ranked order, so a cache
+    # of the engine's own list would be wrong and this cannot pass by luck.
+    assert saved != ranked
+    assert sorted(saved) == sorted(ranked)
+    rebuilt = await _assert_every_number_is_the_file_beside_it(text, tmp_path_factory)
+    assert len(rebuilt) == 9
+    # Each folder is named exactly once, trailing-space folder included.
+    for folder in ("Pack A/", "Pack B/", "Pack C /"):
+        assert text.count(f"{alternating_library}/{folder}\n") == 1
+
+
+@pytest.fixture
+def sections_library(tmp_path):
+    """Full matches and near misses that share the same two folders."""
+    for folder in ("Pack A", "Pack B"):
+        _write_unique(tmp_path / folder, [f"kick_808_{folder[-1].lower()}.wav"])
+        _write_unique(
+            tmp_path / folder,
+            [f"kick_only_{folder[-1].lower()}.wav", f"kick_soft_{folder[-1].lower()}.wav"],
+        )
+    set_libraries({"Test Library": tmp_path})
+    return tmp_path
+
+
+@pytest.mark.asyncio
+async def test_full_matches_and_near_misses_stay_in_their_own_sections(
+    sections_library, tmp_path_factory
+):
+    text = await search_samples("kick 808")
+
+    full_part, near_part = text.split("Near misses", 1)
+    assert sorted(
+        Path(p).name for p in read_back(full_part).values()
+    ) == ["kick_808_a.wav", "kick_808_b.wav"]
+    near_names = {Path(p).name for p in read_back(near_part).values()}
+    assert near_names == {
+        "kick_only_a.wav", "kick_soft_a.wav", "kick_only_b.wav", "kick_soft_b.wav",
+    }
+    # Numbers run on across the sections, and each section names its folders itself.
+    assert sorted(read_back(text)) == [1, 2, 3, 4, 5, 6]
+    assert full_part.count("Pack A/") == 1 and near_part.count("Pack A/") == 1
+    await _assert_every_number_is_the_file_beside_it(text, tmp_path_factory)
+
+
+# ---------------------------------------------------------------------------
+# search_samples: the near-miss limit, totals and wording
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_one_full_match_is_followed_by_at_most_ten_near_misses(tmp_path):
+    _touch(tmp_path / "Pack A", ["kick_808_full.wav"])
+    _touch(tmp_path / "Pack B", [f"kick_only_{i:02d}.wav" for i in range(30)])
+    set_libraries({"Test Library": tmp_path})
+
+    text = await search_samples("kick 808")
+
+    assert (
+        "Near misses — 30 files matched 'kick' but not '808' (showing 10 of 30):"
+        in text
+    )
+    assert len(read_back(text)) == 11
+    assert len(get_last_search_results()) == 11
+
+
+@pytest.mark.asyncio
+async def test_with_no_full_match_the_limit_does_not_apply(tmp_path):
+    _touch(tmp_path / "Pack B", [f"kick_only_{i:02d}.wav" for i in range(30)])
+    set_libraries({"Test Library": tmp_path})
+
+    text = await search_samples("kick 808")
+
+    assert (
+        "No exact match for 'kick 808'. 30 files matched 'kick' but not '808' "
+        "— showing 30 of 30:"
+    ) in text
+    assert len(read_back(text)) == 30
+
+
+@pytest.mark.asyncio
+async def test_header_gives_the_real_total_not_just_what_is_shown(tmp_path):
+    _touch(tmp_path / "Pack A", [f"kick_{i:02d}.wav" for i in range(60)])
+    set_libraries({"Test Library": tmp_path})
+
+    text = await search_samples("kick", max_results=5)
+
+    assert text.startswith("Found samples matching 'kick' (showing 5 of 60):\n\n")
+    assert len(read_back(text)) == 5
+
+
+@pytest.mark.asyncio
+async def test_header_names_the_total_even_when_everything_is_shown(tmp_path):
+    _touch(tmp_path / "Pack A", ["kick_01.wav", "kick_02.wav", "kick_03.wav"])
+    set_libraries({"Test Library": tmp_path})
+
+    text = await search_samples("kick")
+
+    assert text.startswith("Found samples matching 'kick' (showing 3 of 3):")
+
+
+@pytest.mark.asyncio
+async def test_the_footer_explains_how_to_rebuild_a_path(tmp_path):
+    _touch(tmp_path / "Pack A", ["kick_01.wav"])
+    set_libraries({"Test Library": tmp_path})
+
+    text = await search_samples("kick")
+
+    assert text.endswith(COLLECT_HINT)
+    assert "Path:" not in text and "Library:" not in text and "Folder:" not in text
+
+
+@pytest.mark.asyncio
+async def test_a_search_cut_short_says_at_least(tmp_path, monkeypatch):
+    _touch(tmp_path / "Loops", [f"loop_{i:02d}.wav" for i in range(20)])
+    set_libraries({"Test Library": tmp_path})
+    monkeypatch.setattr(_shared, "SEARCH_DEADLINE_SECONDS", 0.0)
+
+    text = await search_samples("loop")
+
+    assert "of at least" in text
+    assert TRUNCATION_NOTE in text
+
+
+@pytest.mark.asyncio
+async def test_a_partial_search_cut_short_says_at_least_too(tmp_path, monkeypatch):
+    _touch(tmp_path / "Loops", [f"loop_{i:02d}.wav" for i in range(20)])
+    set_libraries({"Test Library": tmp_path})
+    monkeypatch.setattr(_shared, "SEARCH_DEADLINE_SECONDS", 0.0)
+
+    text = await search_samples("loop 808")
+
+    assert "No exact match for 'loop 808'. At least " in text
+    assert "of at least" in text
+
+
+# ---------------------------------------------------------------------------
+# The copy/move-by-keyword tools act on the same files as before
+# ---------------------------------------------------------------------------
+#
+# collect_samples and sort_samples share the search engine but COPY AND MOVE
+# files. The search now reports near misses and totals; none of that may reach
+# them, or a "kick 808" copy would quietly take every file that only said "kick".
+
+
+@pytest.mark.asyncio
+async def test_collect_samples_copies_only_full_matches(
+    sections_library, tmp_path_factory
+):
+    destination = tmp_path_factory.mktemp("collect_destination")
+
+    await collect_samples("kick 808", str(destination), flatten=True, confirm=True)
+
+    assert sorted(f.name for f in destination.iterdir()) == [
+        "kick_808_a.wav",
+        "kick_808_b.wav",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_collect_samples_still_stops_at_max_results(tmp_path, tmp_path_factory):
+    _touch(tmp_path / "Pack A", [f"kick_{i:02d}.wav" for i in range(60)])
+    set_libraries({"Test Library": tmp_path})
+    destination = tmp_path_factory.mktemp("collect_destination")
+
+    await collect_samples("kick", str(destination), max_results=5, flatten=True, confirm=True)
+
+    assert len(list(destination.iterdir())) == 5
+
+
+@pytest.mark.asyncio
+async def test_sort_samples_sorts_only_full_matches(sections_library, tmp_path_factory):
+    destination = tmp_path_factory.mktemp("sort_destination")
+
+    await sort_samples("kick 808", str(destination), confirm=True)
+
+    copied = sorted(f.name for f in destination.rglob("*") if f.is_file())
+    assert copied == ["kick_808_a.wav", "kick_808_b.wav"]

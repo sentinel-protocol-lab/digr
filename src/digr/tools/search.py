@@ -20,6 +20,7 @@ from ._query import (
     label_bpm,
     parse_query,
 )
+from ._listing import COLLECT_HINT, ListedFile, render_files, showing
 from ._shared import (
     audio_warming_message,
     get_libraries,
@@ -403,58 +404,65 @@ async def search_samples(keyword: str, max_results: int = 100) -> str:
             f"Try simpler keywords (e.g., 'kick' instead of 'dark punchy kick')."
         )
 
-    # Cache results for collect_search_results. Near-misses are numbered in the
-    # same sequence as the full matches, so they belong in the same cache, in
-    # DISPLAYED order -- a cache that disagrees with the numbering on screen
-    # makes collect_search_results copy the wrong file.
-    set_last_search_results(matches + outcome.near_misses)
+    # Cut short by the time limit means every count below is a floor, not the
+    # real number, and the wording has to say so.
+    at_least = outcome.deadline_reached
+    sections: list[str] = []
+
+    def _count_phrase(count: int, starts_sentence: bool = False) -> str:
+        noun = "file" if count == 1 else "files"
+        phrase = f"{'at least ' if at_least else ''}{count} {noun}"
+        return phrase[:1].upper() + phrase[1:] if starts_sentence else phrase
+
+    matched = " + ".join(f"'{t}'" for t in outcome.matched_terms)
+    missing = " or ".join(f"'{t}'" for t in outcome.missing_terms)
 
     if outcome.partial:
         # Nothing satisfied every word. Say which words DID land and show
         # those files, rather than returning a dead end.
-        matched = " + ".join(f"'{t}'" for t in outcome.matched_terms)
-        missing = " or ".join(f"'{t}'" for t in outcome.missing_terms)
         count = outcome.partial_total
-        noun = "file" if count == 1 else "files"
-        result = (
+        sections.append(
             f"No exact match for '{keyword}'. "
-            f"{count} {noun} matched {matched} but not {missing} "
-            f"— showing those (top {len(matches)}):\n\n"
+            f"{_count_phrase(count, starts_sentence=True)} matched {matched} "
+            f"but not {missing} — {showing(len(matches), count, at_least)}:"
         )
     else:
-        result = f"Found samples matching '{keyword}' (showing {len(matches)}):\n\n"
+        sections.append(
+            f"Found samples matching '{keyword}' "
+            f"({showing(len(matches), outcome.total_matches, at_least)}):"
+        )
 
-    def _rows(entries, start):
-        block = ""
-        for i, (path, library_name) in enumerate(entries, start):
-            block += f"{i}. {Path(path).name}\n"
-            block += f"   Library: {library_name}\n"
-            block += f"   Folder: {Path(path).parent.name}\n"
-            block += f"   Path: {path}\n\n"
-        return block
-
-    result += _rows(matches, 1)
+    text, shown = render_files([ListedFile(path, lib) for path, lib in matches])
+    sections.append(text)
 
     if outcome.near_misses:
         # Exact hits led; these dropped a word and have to SAY which one. An
         # incomplete answer that reads like a complete one is the failure this
-        # whole path exists to remove.
-        matched = " + ".join(f"'{t}'" for t in outcome.matched_terms)
-        missing = " or ".join(f"'{t}'" for t in outcome.missing_terms)
+        # whole path exists to remove. Printed as their own section, numbered
+        # on from the exact hits, never mixed into their folders.
         count = outcome.partial_total
-        noun = "file" if count == 1 else "files"
-        result += (
-            f"Near misses — {count} {noun} matched {matched} but not {missing} "
-            f"(showing {len(outcome.near_misses)}):\n\n"
+        near_text, near_shown = render_files(
+            [ListedFile(path, lib) for path, lib in outcome.near_misses],
+            start=len(shown) + 1,
         )
-        result += _rows(outcome.near_misses, len(matches) + 1)
+        sections.append(
+            f"Near misses — {_count_phrase(count)} matched {matched} but not "
+            f"{missing} ({showing(len(outcome.near_misses), count, at_least)}):"
+        )
+        sections.append(near_text)
+        shown += near_shown
+
+    # What collect_search_results indexes into is what render_files says it
+    # printed, in that order -- never the engine's own ranked list, which the
+    # grouping reorders. A cache that disagrees with the numbers on screen
+    # makes "copy number 7" copy a different file.
+    set_last_search_results(shown)
 
     if outcome.deadline_reached:
-        result += f"{TRUNCATION_NOTE}\n\n"
+        sections.append(TRUNCATION_NOTE)
+    sections.append(COLLECT_HINT)
 
-    result += "Use collect_search_results with the result numbers above to copy/move files to a folder."
-
-    return result
+    return "\n\n".join(sections)
 
 
 async def _search_by_bpm_no_range(keyword: str, max_results: int, audio) -> str:

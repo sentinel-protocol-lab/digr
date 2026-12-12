@@ -288,6 +288,12 @@ class SearchOutcome:
     labelled_total: int = 0
 
 
+# The most near-misses shown UNDER real full matches. A handful is enough to
+# say "these dropped a word"; more would bury the exact hits the user asked
+# for. It does not apply when nothing matched every word -- then the
+# near-misses ARE the result and fill the whole list.
+NEAR_MISS_LIMIT = 10
+
 # Wall-clock ceiling on one search across ALL libraries.
 #
 # The per-library cap used to bound time as well as memory, and it did so by
@@ -577,11 +583,14 @@ def search_libraries(
     if library_matches:
         matches = _balance_across_libraries(library_matches, max_results)
         # Near-misses fill only what the full matches left over, so a query
-        # with plenty of exact hits shows none at all. That is what keeps this
-        # from needing a "when are there too few results" constant.
+        # with plenty of exact hits shows none at all -- and never more than
+        # NEAR_MISS_LIMIT, so a single exact hit is not followed by a hundred
+        # files that dropped a word. Their real count is still reported.
         return SearchOutcome(
             matches=matches,
-            near_misses=_near_miss_slice(max_results - len(matches)),
+            near_misses=_near_miss_slice(
+                min(NEAR_MISS_LIMIT, max_results - len(matches))
+            ),
             deadline_reached=deadline_reached,
             total_matches=total_matches,
             labelled_total=labelled_total,
