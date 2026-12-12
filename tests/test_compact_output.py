@@ -5,7 +5,9 @@ Every library here is built in a temporary folder with made-up names.
 """
 
 import dataclasses
+import os
 import re
+import sys
 from pathlib import Path, PureWindowsPath
 
 import pytest
@@ -31,6 +33,10 @@ from digr.tools.browse import (
     list_all_samples_in_folder,
 )
 from digr.tools.search import TRUNCATION_NOTE, search_samples, search_samples_by_bpm
+
+# Windows drops a trailing space from a folder name, so a name that ends in one
+# can only exist on the other systems.
+SPACE_ENDED_FOLDER = "Pack C" if sys.platform == "win32" else "Pack C "
 
 
 def _touch(folder: Path, names) -> list[Path]:
@@ -360,13 +366,14 @@ async def _assert_every_number_is_the_file_beside_it(text: str, tmp_path_factory
 
 @pytest.fixture
 def alternating_library(tmp_path):
-    """Ranking alternates between folders; one folder name ends in a space.
+    """Ranking alternates between folders; one folder name ends in a space
+    (where the system allows that).
 
     Equal scores are ordered by path length, so the engine ranks the files
     Pack A, Pack B, Pack C, Pack A, ... while the printed layout has to group
     them. "kick.wav" exists in every folder with different contents.
     """
-    for folder in ("Pack A", "Pack B", "Pack C "):
+    for folder in ("Pack A", "Pack B", SPACE_ENDED_FOLDER):
         _write_unique(tmp_path / folder, ["kick.wav", "kick_01.wav", "kick_0001.wav"])
     set_libraries({"Test Library": tmp_path})
     return tmp_path
@@ -388,8 +395,8 @@ async def test_search_numbers_mean_the_file_beside_them(
     rebuilt = await _assert_every_number_is_the_file_beside_it(text, tmp_path_factory)
     assert len(rebuilt) == 9
     # Each folder is named exactly once, trailing-space folder included.
-    for folder in ("Pack A/", "Pack B/", "Pack C /"):
-        assert text.count(f"{alternating_library}/{folder}\n") == 1
+    for folder in ("Pack A", "Pack B", SPACE_ENDED_FOLDER):
+        assert text.count(f"{alternating_library}{os.sep}{folder}{os.sep}\n") == 1
 
 
 @pytest.fixture
@@ -421,7 +428,8 @@ async def test_full_matches_and_near_misses_stay_in_their_own_sections(
     }
     # Numbers run on across the sections, and each section names its folders itself.
     assert sorted(read_back(text)) == [1, 2, 3, 4, 5, 6]
-    assert full_part.count("Pack A/") == 1 and near_part.count("Pack A/") == 1
+    assert full_part.count(f"Pack A{os.sep}") == 1
+    assert near_part.count(f"Pack A{os.sep}") == 1
     await _assert_every_number_is_the_file_beside_it(text, tmp_path_factory)
 
 
@@ -602,8 +610,8 @@ async def test_an_unreadable_file_does_not_repeat_its_folder_in_the_tempo_search
     text = await search_samples_by_bpm("kick", max_results=20)
 
     assert "Unable to detect" in text
-    for folder in ("Pack A/", "Pack B/", "Pack C /"):
-        assert text.count(f"{alternating_library}/{folder}") == 1
+    for folder in ("Pack A", "Pack B", SPACE_ENDED_FOLDER):
+        assert text.count(f"{alternating_library}{os.sep}{folder}{os.sep}") == 1
     for path in alternating_library.rglob("*.wav"):
         assert str(path) not in text
 
@@ -700,8 +708,11 @@ async def test_nothing_is_said_about_unseen_matches_when_the_pool_held_them_all(
 
 
 @pytest.mark.asyncio
-async def test_a_range_search_cut_short_says_at_least(tmp_path_factory, monkeypatch):
-    _tempo_libraries(tmp_path_factory)
+async def test_a_range_search_cut_short_says_at_least(tmp_path, monkeypatch):
+    # Every file is labelled and in range, so whichever one the walk meets first
+    # (the order differs between systems) is a labelled match.
+    _touch(tmp_path / "Shakers", [f"shaker_{172 + i}_{i:02d}.wav" for i in range(6)])
+    set_libraries({"Test Library": tmp_path})
     monkeypatch.setattr(_shared, "SEARCH_DEADLINE_SECONDS", 0.0)
 
     text = await search_samples_by_bpm("shaker", min_bpm=170, max_bpm=178)
@@ -762,9 +773,9 @@ async def test_a_search_that_confirms_nothing_still_reports_unseen_matches(
 
 @pytest.fixture
 def drums_library(tmp_path):
-    """A "Drums" folder with sub-packs (one named with a trailing space), and a
-    separate folder a keyword search would also find."""
-    for pack in ("Pack A", "Pack B", "Pack C "):
+    """A "Drums" folder with sub-packs (one named with a trailing space where the
+    system allows that), and a separate folder a keyword search would also find."""
+    for pack in ("Pack A", "Pack B", SPACE_ENDED_FOLDER):
         _write_unique(tmp_path / "Drums" / pack, ["kick.wav", "snare.wav", "kick_01.wav"])
     _write_unique(tmp_path / "Other", ["kick_other.wav"])
     set_libraries({"Test Library": tmp_path})
@@ -783,7 +794,7 @@ async def test_listing_numbers_work_with_collect_even_after_a_different_search(
 
     saved = get_last_search_results()
     assert saved != stale
-    assert all("/Drums/" in path for path, _ in saved)
+    assert all(f"{os.sep}Drums{os.sep}" in path for path, _ in saved)
     assert text.startswith("Listing samples in 'Drums' (showing 9 of 9):")
     rebuilt = await _assert_every_number_is_the_file_beside_it(text, tmp_path_factory)
     assert [rebuilt[n] for n in sorted(rebuilt)] == [path for path, _ in saved]
