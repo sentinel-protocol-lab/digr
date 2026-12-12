@@ -23,6 +23,11 @@ from digr.tools.organize import (
     sort_samples,
 )
 from digr.tools import search as search_module
+from digr.tools.browse import (
+    LISTING_TRUNCATION_NOTE,
+    count_samples_in_folder,
+    list_all_samples_in_folder,
+)
 from digr.tools.search import TRUNCATION_NOTE, search_samples, search_samples_by_bpm
 
 
@@ -746,3 +751,153 @@ async def test_a_search_that_confirms_nothing_still_reports_unseen_matches(
     )
     assert text.endswith("Another 3 matches with no BPM in the name were not looked at.")
     assert get_last_search_results() == []
+
+
+# ---------------------------------------------------------------------------
+# Folder listing
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def drums_library(tmp_path):
+    """A "Drums" folder with sub-packs (one named with a trailing space), and a
+    separate folder a keyword search would also find."""
+    for pack in ("Pack A", "Pack B", "Pack C "):
+        _write_unique(tmp_path / "Drums" / pack, ["kick.wav", "snare.wav", "kick_01.wav"])
+    _write_unique(tmp_path / "Other", ["kick_other.wav"])
+    set_libraries({"Test Library": tmp_path})
+    return tmp_path
+
+
+@pytest.mark.asyncio
+async def test_listing_numbers_work_with_collect_even_after_a_different_search(
+    drums_library, tmp_path_factory
+):
+    await search_samples("kick")
+    stale = get_last_search_results()
+    assert stale  # guard: a search left its results behind
+
+    text = await list_all_samples_in_folder("Drums")
+
+    saved = get_last_search_results()
+    assert saved != stale
+    assert all("/Drums/" in path for path, _ in saved)
+    assert text.startswith("Listing samples in 'Drums' (showing 9 of 9):")
+    rebuilt = await _assert_every_number_is_the_file_beside_it(text, tmp_path_factory)
+    assert [rebuilt[n] for n in sorted(rebuilt)] == [path for path, _ in saved]
+
+
+@pytest.mark.asyncio
+async def test_an_empty_listing_clears_the_saved_results(drums_library):
+    await search_samples("kick")
+    assert get_last_search_results()
+
+    text = await list_all_samples_in_folder("Folder That Is Not There")
+
+    assert text == "No samples found in folder 'Folder That Is Not There' across any library"
+    assert get_last_search_results() == []
+
+
+@pytest.fixture
+def numbered_library(tmp_path):
+    root = tmp_path / "Soulful Keys"
+    names = {
+        "Pack 10": ["Loop 2.wav", "Loop 1.wav"],
+        "Pack 2": ["Loop 10.wav", "Loop 2.wav", "Loop 1.wav"],
+        "": ["Intro.wav"],
+    }
+    for folder, files in names.items():
+        _touch(root / folder if folder else root, files)
+    set_libraries({"Test Library": tmp_path})
+    return tmp_path
+
+
+@pytest.mark.asyncio
+async def test_listing_orders_by_folder_then_name_with_numbers_in_natural_order(
+    numbered_library,
+):
+    text = await list_all_samples_in_folder("Soulful Keys")
+
+    assert [Path(p).relative_to(numbered_library / "Soulful Keys").as_posix()
+            for p, _ in get_last_search_results()] == [
+        "Intro.wav",
+        "Pack 2/Loop 1.wav",
+        "Pack 2/Loop 2.wav",
+        "Pack 2/Loop 10.wav",
+        "Pack 10/Loop 1.wav",
+        "Pack 10/Loop 2.wav",
+    ]
+    # A second call gives exactly the same text.
+    assert await list_all_samples_in_folder("Soulful Keys") == text
+
+
+@pytest.mark.asyncio
+async def test_listing_cut_takes_the_first_in_order_and_gives_the_true_total(tmp_path):
+    _touch(tmp_path / "Big", [f"Loop {i}.wav" for i in range(1, 151)])
+    set_libraries({"Test Library": tmp_path})
+
+    default = await list_all_samples_in_folder("Big")
+    assert default.startswith("Listing samples in 'Big' (showing 100 of 150):")
+    assert "Increase max_results to see more." in default
+
+    text = await list_all_samples_in_folder("Big", max_results=3)
+    assert "(showing 3 of 150)" in text
+    assert [Path(p).name for p, _ in get_last_search_results()] == [
+        "Loop 1.wav", "Loop 2.wav", "Loop 3.wav",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_listing_always_shows_at_least_one_file(tmp_path):
+    _touch(tmp_path / "Big", ["a.wav", "b.wav"])
+    set_libraries({"Test Library": tmp_path})
+
+    text = await list_all_samples_in_folder("Big", max_results=0)
+
+    assert "(showing 1 of 2)" in text
+    assert len(read_back(text)) == 1
+
+
+@pytest.mark.asyncio
+async def test_listing_keeps_libraries_in_their_configured_order(tmp_path_factory):
+    first = tmp_path_factory.mktemp("first")
+    second = tmp_path_factory.mktemp("second")
+    _touch(first / "Pack", ["z_last.wav"])
+    _touch(second / "Pack", ["a_first.wav"])
+    set_libraries({"Test Library": first, "Other Library": second})
+
+    text = await list_all_samples_in_folder("Pack")
+
+    assert [Path(p).name for p, _ in get_last_search_results()] == [
+        "z_last.wav", "a_first.wav",
+    ]
+    assert "[Test Library]" in text and "[Other Library]" in text
+
+
+@pytest.mark.asyncio
+async def test_listing_says_at_least_when_cut_short(tmp_path, monkeypatch):
+    _touch(tmp_path / "Big", [f"Loop {i}.wav" for i in range(1, 21)])
+    set_libraries({"Test Library": tmp_path})
+    monkeypatch.setattr(_shared, "SEARCH_DEADLINE_SECONDS", 0.0)
+
+    text = await list_all_samples_in_folder("Big")
+
+    assert "of at least" in text
+    assert LISTING_TRUNCATION_NOTE in text
+    assert len(read_back(text)) >= 1
+
+
+@pytest.mark.asyncio
+async def test_listing_and_count_agree_on_names_ending_in_capitals(tmp_path):
+    _touch(tmp_path / "Mixed", ["a.wav", "b.WAV", "c.AIF", "d.Mid", "e.FLAC"])
+    set_libraries({"Test Library": tmp_path})
+
+    count = await count_samples_in_folder("Mixed")
+    listing = await list_all_samples_in_folder("Mixed")
+
+    assert "WAV files: 2" in count
+    assert "AIF/AIFF files: 1" in count
+    assert "MP3/FLAC/OGG files: 1" in count
+    assert "MIDI files: 1" in count
+    assert "Grand Total: 5 files" in count
+    assert "(showing 5 of 5)" in listing

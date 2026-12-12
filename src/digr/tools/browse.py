@@ -1,13 +1,54 @@
 """Browse tools: list_folders, list_libraries, add_library, remove_library, count_samples_in_folder, list_all_samples_in_folder."""
 
+import re
+import time
 from pathlib import Path
 
+from . import _shared
+from ._listing import COLLECT_HINT, ListedFile, render_files, showing
 from ._shared import (
+    AUDIO_SUFFIXES,
+    MIDI_SUFFIXES,
     add_library_entry,
     get_libraries,
     is_junk_path,
     remove_library_entry,
+    set_last_search_results,
+    walk_samples,
 )
+
+# The groups count_samples_in_folder reports, each as the file endings it
+# counts. Built from the shared definition of "a sample" so the count and the
+# search can never disagree about what one is.
+_WAV_ENDINGS = (".wav",)
+_AIF_ENDINGS = (".aif", ".aiff")
+_OTHER_AUDIO_ENDINGS = tuple(
+    sorted(AUDIO_SUFFIXES - set(_WAV_ENDINGS) - set(_AIF_ENDINGS))
+)
+_MIDI_ENDINGS = tuple(sorted(MIDI_SUFFIXES))
+
+# Said when the walk of a folder hit the same wall-clock ceiling search uses.
+LISTING_TRUNCATION_NOTE = (
+    "Note: the listing hit its time limit before reading the whole folder, so "
+    "some files may be missing and the total is a minimum. Try a more "
+    "specific folder, or check whether a drive is cold or on a slow network "
+    "mount."
+)
+
+_DIGIT_RUNS = re.compile(r"(\d+)")
+
+
+def _natural_key(text: str) -> tuple:
+    """Sort key that reads digit runs as numbers: "Loop 2" before "Loop 10".
+
+    Case-insensitive, and ends with the original text so two names that differ
+    only in case or leading zeros still sort the same way every time.
+    """
+    parts = tuple(
+        int(piece) if piece.isdigit() else piece
+        for piece in _DIGIT_RUNS.split(text.lower())
+    )
+    return parts + (text,)
 
 
 async def list_libraries() -> str:
@@ -137,30 +178,30 @@ async def count_samples_in_folder(folder_name: str) -> str:
         folder_path = library / folder_name
 
         if folder_path.exists():
-            try:
-                def _count(*exts: str) -> int:
-                    # Skip macOS junk sidecars (._*) and __MACOSX folders.
-                    return sum(
-                        1
-                        for ext in exts
-                        for f in folder_path.rglob(ext)
-                        if not is_junk_path(f)
-                    )
+            wav_count = aif_count = mp3_count = mid_count = 0
+            # The same walk search uses, so a name ending in capitals (.WAV) is
+            # counted here exactly as it is found there. macOS junk sidecars
+            # (._*) and __MACOSX folders are skipped.
+            for file_path, _relative in walk_samples(folder_path):
+                if is_junk_path(file_path):
+                    continue
+                name = file_path.name.lower()
+                if name.endswith(_WAV_ENDINGS):
+                    wav_count += 1
+                elif name.endswith(_AIF_ENDINGS):
+                    aif_count += 1
+                elif name.endswith(_OTHER_AUDIO_ENDINGS):
+                    mp3_count += 1
+                elif name.endswith(_MIDI_ENDINGS):
+                    mid_count += 1
 
-                wav_count = _count("*.wav")
-                aif_count = _count("*.aif", "*.aiff")
-                mp3_count = _count("*.mp3", "*.flac", "*.ogg")
-                mid_count = _count("*.mid", "*.midi")
-
-                total_files = wav_count + aif_count + mp3_count + mid_count
-                if total_files > 0:
-                    total_wav += wav_count
-                    total_aif += aif_count
-                    total_mp3 += mp3_count
-                    total_mid += mid_count
-                    found_in.append(f"{library_name}: {total_files} files")
-            except (PermissionError, OSError):
-                continue
+            total_files = wav_count + aif_count + mp3_count + mid_count
+            if total_files > 0:
+                total_wav += wav_count
+                total_aif += aif_count
+                total_mp3 += mp3_count
+                total_mid += mid_count
+                found_in.append(f"{library_name}: {total_files} files")
 
     if not found_in:
         return f"Folder '{folder_name}' not found in any library"
@@ -179,11 +220,20 @@ async def count_samples_in_folder(folder_name: str) -> str:
 
 
 async def list_all_samples_in_folder(folder_name: str, max_results: int = 100) -> str:
-    """List all audio samples and MIDI files in a specific folder across all libraries."""
-    libraries = get_libraries()
-    samples = []
+    """List the sample files (audio and MIDI) in a specific folder across all libraries.
 
-    for library_name, library in libraries.items():
+    The whole folder is read, sorted by library, then folder, then name (numbers
+    in natural order, so "Loop 2" comes before "Loop 10"), and the first
+    max_results are shown with the true total. The numbers work with
+    collect_search_results, like search results.
+    """
+    libraries = get_libraries()
+    max_results = max(1, max_results)
+    found: list[tuple[tuple, str, str]] = []
+    deadline = time.monotonic() + _shared.SEARCH_DEADLINE_SECONDS
+    cut_short = False
+
+    for order, (library_name, library) in enumerate(libraries.items()):
         if not library.exists():
             continue
 
@@ -192,40 +242,45 @@ async def list_all_samples_in_folder(folder_name: str, max_results: int = 100) -
         if not folder_path.exists():
             continue
 
-        try:
-            for extension in [
-                "*.wav", "*.aif", "*.aiff", "*.mp3", "*.flac", "*.ogg",
-                "*.mid", "*.midi",
-            ]:
-                for file_path in folder_path.rglob(extension):
-                    if is_junk_path(file_path):
-                        continue
-                    samples.append((str(file_path), library_name))
-                    if len(samples) >= max_results:
-                        break
-                if len(samples) >= max_results:
-                    break
-        except (PermissionError, OSError):
-            continue
-
-        if len(samples) >= max_results:
+        for file_path, _relative in walk_samples(folder_path):
+            if not is_junk_path(file_path):
+                *folders, name = file_path.relative_to(folder_path).parts
+                key = (
+                    order,
+                    tuple(_natural_key(part) for part in folders),
+                    _natural_key(name),
+                )
+                found.append((key, str(file_path), library_name))
+            # Checked after every file, so a ceiling that has already passed
+            # still yields what was read instead of a false "nothing here".
+            if time.monotonic() >= deadline:
+                cut_short = True
+                break
+        if cut_short:
             break
 
-    if not samples:
+    if not found:
+        set_last_search_results([])
         return f"No samples found in folder '{folder_name}' across any library"
 
-    result = f"Listing samples in '{folder_name}' (showing {len(samples)}):\n\n"
+    found.sort(key=lambda entry: entry[0])
+    text, shown = render_files(
+        [ListedFile(path, library_name) for _, path, library_name in found[:max_results]]
+    )
+    # Saved from what render_files printed, so these numbers work with
+    # collect_search_results and mean the file printed beside them. Replaces
+    # whatever search was saved before, which would otherwise be copied from.
+    set_last_search_results(shown)
 
-    for i, (path, library_name) in enumerate(samples, 1):
-        filename = Path(path).name
-        subfolder = Path(path).parent.name
-        result += f"{i}. {filename}\n"
-        result += f"   Library: {library_name}\n"
-        if subfolder != folder_name:
-            result += f"   Subfolder: {subfolder}\n"
-        result += f"   Path: {path}\n\n"
+    sections = [
+        f"Listing samples in '{folder_name}' "
+        f"({showing(len(shown), len(found), cut_short)}):",
+        text,
+    ]
+    if cut_short:
+        sections.append(LISTING_TRUNCATION_NOTE)
+    elif len(shown) < len(found):
+        sections.append("Increase max_results to see more.")
+    sections.append(COLLECT_HINT)
 
-    if len(samples) >= max_results:
-        result += f"\n(Showing first {max_results} results. Increase max_results to see more.)"
-
-    return result
+    return "\n\n".join(sections)
