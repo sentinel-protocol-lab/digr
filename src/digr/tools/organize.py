@@ -168,16 +168,20 @@ async def collect_search_results(
     move: bool = False,
     confirm: bool = False,
 ) -> str:
-    """Copy or move specific samples from the LAST search_samples results by result number.
+    """Copy or move specific samples from the LAST search or folder listing by result number.
 
-    Call search_samples first, then use result numbers (e.g., '1,3,7' or '1-5') to select files.
+    Call search_samples (or search_samples_by_bpm, or list_all_samples_in_folder) first, then
+    use the result numbers it printed (e.g., '1,3,7' or '1-5') to select files. Each number
+    means the file printed beside it; a file's full path is the folder line above it plus
+    its name.
     First call returns a PREVIEW. Call again with confirm=true to execute.
     """
     last_results = get_last_search_results()
     if not last_results:
         return (
             "ERROR: No search results cached.\n"
-            "Hint: Run search_samples(keyword=\"your keyword\") first, "
+            "Hint: Run search_samples(keyword=\"your keyword\") (or "
+            "list_all_samples_in_folder) first, "
             "then use collect_search_results with the result numbers."
         )
 

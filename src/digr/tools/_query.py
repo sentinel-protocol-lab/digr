@@ -767,6 +767,25 @@ def file_tokens(
     )
 
 
+def label_bpm(bag: TokenBag, target: BpmTarget) -> float | None:
+    """The in-range number a file carries for a tempo filter, or None.
+
+    This is the one rule for "this file is LABELLED with a tempo in range",
+    shared by the counter in ``search_libraries`` and by the display, so the
+    total a search reports and the rows it prints can never disagree.
+
+    It reads the SAME loose hint/number tokens the matcher uses rather than
+    the strict ``extract_bpm_from_filename``, which would miss bare "_174_"
+    labels (no literal "bpm" token) -- exactly the files a range filter exists
+    to catch: the filename BPM hint if it is in range, else the lowest
+    in-range number token from the filename or folder.
+    """
+    if bag.bpm_hint is not None and target.contains(bag.bpm_hint):
+        return bag.bpm_hint
+    in_range = sorted(n for n in bag.numbers if target.contains(n))
+    return float(in_range[0]) if in_range else None
+
+
 # ---------------------------------------------------------------------------
 # Stages 5 & 6 -- matching and ranking
 # ---------------------------------------------------------------------------

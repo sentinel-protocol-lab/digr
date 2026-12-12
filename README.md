@@ -79,10 +79,10 @@ edit. Remove one the same way: "remove the Packs library."
 | `list_libraries` | Show configured library locations and status |
 | `list_folders` | List top-level folders across all libraries |
 | `count_samples_in_folder` | Count samples in a specific folder |
-| `list_all_samples_in_folder` | List all samples in a folder |
+| `list_all_samples_in_folder` | List the samples in a folder, sorted, with the real total |
 | `collect_samples` | Copy/move samples by keyword |
 | `copy_samples` | Copy/move specific files by path |
-| `collect_search_results` | Copy/move from last search results |
+| `collect_search_results` | Copy/move by result number from the last search or folder listing |
 | `add_library` | Add a sample library path at runtime |
 | `remove_library` | Remove a sample library by name |
 | `undo_rename` | Reverse the most recent `rename_with_metadata` batch |
@@ -94,6 +94,11 @@ edit. Remove one the same way: "remove the Packs library."
 
 Every rename `rename_with_metadata` makes is logged, and `undo_rename` can
 reverse the most recent batch, so a rename gone wrong is never stranded.
+
+Search results and folder listings are grouped by folder: each folder is
+printed once with its full path, and a file's full path is the folder line
+above it plus its name. The header always gives the real total ("showing 100
+of 422"), and the result numbers work with `collect_search_results`.
 
 ### Notes
 

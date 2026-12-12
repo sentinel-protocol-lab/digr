@@ -13,6 +13,7 @@ from pathlib import Path
 from ._query import (
     BpmTarget,
     file_tokens,
+    label_bpm,
     match_query,
     parse_query,
     prefilter_hits,
@@ -267,6 +268,13 @@ class SearchOutcome:
     before every library was seen. It exists so the tools can SAY SO: a
     truncated search that reads like a complete one is the defect this whole
     module was rewritten to remove.
+
+    ``total_matches`` is how many files satisfied EVERY term, counted in the
+    walk. It is not ``len(matches)``: ``matches`` is only the best few, and
+    the heap behind it keeps just the top ``per_library_cap`` per library, so
+    counting either would understate the real number. Near-misses are not in
+    it. ``labelled_total`` is the part of it that carries a tempo label in
+    range, counted only when a tempo filter is set (0 otherwise).
     """
 
     matches: list[tuple[str, str]]
@@ -276,6 +284,15 @@ class SearchOutcome:
     partial_total: int = 0
     deadline_reached: bool = False
     near_misses: list[tuple[str, str]] = field(default_factory=list)
+    total_matches: int = 0
+    labelled_total: int = 0
+
+
+# The most near-misses shown UNDER real full matches. A handful is enough to
+# say "these dropped a word"; more would bury the exact hits the user asked
+# for. It does not apply when nothing matched every word -- then the
+# near-misses ARE the result and fill the whole list.
+NEAR_MISS_LIMIT = 10
 
 # Wall-clock ceiling on one search across ALL libraries.
 #
@@ -433,6 +450,8 @@ def search_libraries(
     # free; only the handful actually shown has to survive the heap.
     group_counts: dict[frozenset[int], int] = {}
     group_scores: dict[frozenset[int], float] = {}
+    total_matches = 0
+    labelled_total = 0
     deadline = time.monotonic() + SEARCH_DEADLINE_SECONDS
     deadline_reached = False
 
@@ -472,7 +491,14 @@ def search_libraries(
 
             bag = file_tokens(file_path, root=library, folder_cache=folder_cache)
             result = match_query(spec, bag)
-            if not result.matched:
+            if result.matched:
+                # Counted here, for every full match, rather than read back
+                # off the heap below: the heap only keeps the best
+                # `per_library_cap`, so its size is not the number of matches.
+                total_matches += 1
+                if bpm_filter is not None and label_bpm(bag, bpm_filter) is not None:
+                    labelled_total += 1
+            else:
                 if not (allow_partial and result.matched_terms):
                     continue
                 group_counts[result.matched_terms] = (
@@ -557,12 +583,17 @@ def search_libraries(
     if library_matches:
         matches = _balance_across_libraries(library_matches, max_results)
         # Near-misses fill only what the full matches left over, so a query
-        # with plenty of exact hits shows none at all. That is what keeps this
-        # from needing a "when are there too few results" constant.
+        # with plenty of exact hits shows none at all -- and never more than
+        # NEAR_MISS_LIMIT, so a single exact hit is not followed by a hundred
+        # files that dropped a word. Their real count is still reported.
         return SearchOutcome(
             matches=matches,
-            near_misses=_near_miss_slice(max_results - len(matches)),
+            near_misses=_near_miss_slice(
+                min(NEAR_MISS_LIMIT, max_results - len(matches))
+            ),
             deadline_reached=deadline_reached,
+            total_matches=total_matches,
+            labelled_total=labelled_total,
             **describe,
         )
 

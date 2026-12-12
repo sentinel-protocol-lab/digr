@@ -39,7 +39,7 @@
     },
     {
       "name": "list_all_samples_in_folder",
-      "description": "List all samples in a folder"
+      "description": "List the samples in a folder, sorted, with the real total"
     },
     {
       "name": "analyze_sample",
@@ -59,7 +59,7 @@
     },
     {
       "name": "collect_search_results",
-      "description": "Copy or move samples from last search results by number"
+      "description": "Copy or move samples by result number from the last search or folder listing"
     },
     {
       "name": "rename_with_metadata",
