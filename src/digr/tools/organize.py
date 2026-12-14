@@ -1,5 +1,7 @@
 """Organize tools: collect_samples, copy_samples, collect_search_results, sort_samples, rename_with_metadata."""
 
+import os
+import unicodedata
 from pathlib import Path
 from typing import Union
 
@@ -15,13 +17,16 @@ from ._query import (
 from ._rename_log import MAX_BATCHES, last_batch, record_batch, replace_last_batch
 from ._shared import (
     audio_warming_message,
+    check_destination,
     copy_or_move,
     get_last_search_results,
     get_libraries,
     identify_library,
+    is_plain_name,
     parse_filepaths,
     parse_result_numbers,
     search_all_libraries,
+    stays_inside,
 )
 
 
@@ -35,18 +40,22 @@ async def collect_samples(
 ) -> str:
     """Copy or move samples matching a keyword into a destination folder.
 
+    destination must be a full folder path, or start with ~ for the home folder.
     First call returns a PREVIEW. Call again with confirm=true to execute.
     """
+    dest_path, dest_error = check_destination(destination)
+    if dest_error:
+        return dest_error
+
     matches = search_all_libraries(keyword, max_results)
     if not matches:
         return f"No samples found matching '{keyword}' across all libraries"
 
     action = "MOVE" if move else "COPY"
-    dest_path = Path(destination)
 
     if not confirm:
         result = f"PREVIEW -- {action} {len(matches)} samples to:\n"
-        result += f"   {destination}\n"
+        result += f"   {dest_path}\n"
         if flatten:
             result += "   (flatten: all files into one folder)\n"
         result += "\nFiles:\n"
@@ -84,7 +93,7 @@ async def collect_samples(
             errors.append(f"{src.name}: {e}")
 
     action_past = "moved" if move else "copied"
-    result = f"{action_past.capitalize()} {copied}/{len(matches)} samples to {destination}\n"
+    result = f"{action_past.capitalize()} {copied}/{len(matches)} samples to {dest_path}\n"
     if errors:
         result += f"\n{len(errors)} errors:\n"
         for err in errors:
@@ -100,6 +109,7 @@ async def copy_samples(
 ) -> str:
     """Copy or move specific audio files by their exact file paths into a destination folder.
 
+    destination must be a full folder path, or start with ~ for the home folder.
     First call returns a PREVIEW. Call again with confirm=true to execute.
     Accepts filepaths as a JSON array of strings.
     """
@@ -107,8 +117,11 @@ async def copy_samples(
     if not paths:
         return "ERROR: No file paths provided"
 
+    dest_path, dest_error = check_destination(destination)
+    if dest_error:
+        return dest_error
+
     action = "MOVE" if move else "COPY"
-    dest_path = Path(destination)
 
     # Validate all paths and identify their libraries
     file_info: list[tuple[Path, str]] = []
@@ -128,7 +141,7 @@ async def copy_samples(
 
     if not confirm:
         result = f"PREVIEW -- {action} {len(file_info)} file(s) to:\n"
-        result += f"   {destination}\n\n"
+        result += f"   {dest_path}\n\n"
         result += "Files:\n"
         for i, (src, lib_name) in enumerate(file_info, 1):
             result += f"  {i}. {src.name} ({lib_name})\n"
@@ -152,7 +165,7 @@ async def copy_samples(
             errors.append(f"{src.name}: {e}")
 
     action_past = "moved" if move else "copied"
-    result = f"{action_past.capitalize()} {done}/{len(file_info)} file(s) to {destination}\n"
+    result = f"{action_past.capitalize()} {done}/{len(file_info)} file(s) to {dest_path}\n"
     if missing:
         result += f"Skipped {len(missing)} missing file(s)\n"
     if errors:
@@ -174,6 +187,7 @@ async def collect_search_results(
     use the result numbers it printed (e.g., '1,3,7' or '1-5') to select files. Each number
     means the file printed beside it; a file's full path is the folder line above it plus
     its name.
+    destination must be a full folder path, or start with ~ for the home folder.
     First call returns a PREVIEW. Call again with confirm=true to execute.
     """
     last_results = get_last_search_results()
@@ -184,6 +198,10 @@ async def collect_search_results(
             "list_all_samples_in_folder) first, "
             "then use collect_search_results with the result numbers."
         )
+
+    dest_path, dest_error = check_destination(destination)
+    if dest_error:
+        return dest_error
 
     indices = parse_result_numbers(result_numbers)
     if not indices:
@@ -209,11 +227,10 @@ async def collect_search_results(
         )
 
     action = "MOVE" if move else "COPY"
-    dest_path = Path(destination)
 
     if not confirm:
         result = f"PREVIEW -- {action} {len(selected)} file(s) to:\n"
-        result += f"   {destination}\n\n"
+        result += f"   {dest_path}\n\n"
         result += "Files:\n"
         for i, (path, library_name) in enumerate(selected, 1):
             result += f"  {i}. {Path(path).name} ({library_name})\n"
@@ -236,12 +253,29 @@ async def collect_search_results(
             errors.append(f"{src.name}: {e}")
 
     action_past = "moved" if move else "copied"
-    result = f"{action_past.capitalize()} {done}/{len(selected)} file(s) to {destination}\n"
+    result = f"{action_past.capitalize()} {done}/{len(selected)} file(s) to {dest_path}\n"
     if errors:
         result += f"\n{len(errors)} error(s):\n"
         for err in errors:
             result += f"  - {err}\n"
     return result
+
+
+def _listing_key(path: Path) -> tuple:
+    """Equal for two spellings of one file, different for two files.
+
+    The disk's own numbers for the file and its folder see through a folder
+    shortcut. The name is part of the key because a linked copy shares the
+    file number while having a name of its own to change; capitals and accent
+    encoding are evened out because many disks ignore them.
+    """
+    info = os.lstat(path)
+    folder = os.stat(path.parent)
+    if not (info.st_ino and folder.st_ino):
+        # Some disks have no file numbers, which would make every file look alike.
+        return (os.path.normcase(path),)
+    name = unicodedata.normalize("NFC", path.name).casefold()
+    return (info.st_dev, info.st_ino, folder.st_dev, folder.st_ino, name)
 
 
 async def rename_with_metadata(
@@ -255,6 +289,7 @@ async def rename_with_metadata(
 
     First call returns a PREVIEW of old -> new names. Call again with confirm=true to execute.
     Prefix-only renaming needs no audio analysis. BPM/key detection requires the [audio] extras.
+    A file is never renamed onto a name that is already taken: it is skipped and listed.
 
     include_bpm and include_key default to FALSE and must be asked for. Both
     write a permanent, un-typed-back change to the user's filenames on the
@@ -292,15 +327,35 @@ async def rename_with_metadata(
     if not needs_audio and not prefix:
         return "ERROR: Nothing to do. Provide a prefix, or set include_bpm/include_key to true."
 
+    if prefix and not is_plain_name(prefix):
+        return (
+            f"ERROR: The prefix '{prefix}' contains a slash or a colon. A prefix only "
+            "changes the file's name, never its folder. Nothing was renamed.\n"
+            "Ask for a prefix without '/', '\\' or ':'."
+        )
+
     # Analyze all files and build rename plan
     plan: list[tuple[Path, Path, str]] = []
+    # New names already promised to an earlier file in this batch, so two files
+    # cannot be sent to the same name.
+    claimed: dict[str, str] = {}
+    listed: set[tuple] = set()
+    repeats: list[str] = []
     for filepath in paths:
-        src = Path(filepath)
+        # A full path, because the undo log outlives the folder Digr is
+        # running from now.
+        src = Path(filepath).absolute()
         if not src.exists():
             plan.append((src, src, "FILE NOT FOUND"))
             continue
 
         try:
+            key = _listing_key(src)
+            if key in listed:
+                repeats.append(src.name)
+                continue
+            listed.add(key)
+
             parts = []
             # Tags the file already carries. Reported so the preview explains
             # why it is shorter than the caller asked for, rather than looking
@@ -364,6 +419,20 @@ async def rename_with_metadata(
                 new_name += "_" + "_".join(parts)
             new_name += suffix
             new_path = src.parent / new_name
+            if new_path != src:
+                # lexists, not exists: a broken shortcut sitting on the name is
+                # still a name that rename would replace.
+                claim = os.path.normcase(os.path.abspath(new_path))
+                if os.path.lexists(new_path):
+                    reason = f"{new_name} already exists"
+                elif claim in claimed:
+                    reason = f"{new_name} is already the new name of {claimed[claim]}"
+                else:
+                    reason = None
+                    claimed[claim] = src.name
+                if reason:
+                    plan.append((src, src, reason))
+                    continue
             info_parts = []
             if prefix:
                 info_parts.append(f"prefix: {prefix}")
@@ -376,6 +445,10 @@ async def rename_with_metadata(
         except Exception as e:
             plan.append((src, src, f"ANALYSIS ERROR: {e}"))
 
+    repeat_note = (
+        f"\nListed more than once, counted once: {', '.join(repeats)}\n" if repeats else ""
+    )
+
     if not confirm:
         result = "PREVIEW -- Rename plan:\n\n"
         for old, new, info in plan:
@@ -383,6 +456,8 @@ async def rename_with_metadata(
                 result += f"  {old.name} -- {info} (SKIPPED)\n"
             else:
                 result += f"  {old.name}\n  -> {new.name} ({info})\n\n"
+        if repeat_note:
+            result += repeat_note + "\n"
         result += f"ACTION REQUIRED: Call again with confirm=true to rename these {len(plan)} files."
         result += "\nThis will modify filenames permanently."
         return result
@@ -390,11 +465,21 @@ async def rename_with_metadata(
     # Execute mode
     renamed = 0
     errors = []
+    # Every file left as it was, with the reason, so the reply accounts for
+    # each one and not only for a total.
+    not_renamed: list[str] = []
     # Only the renames that actually landed, so the undo log never claims one
     # that did not happen.
     performed: list[tuple[Path, Path]] = []
     for old, new, info in plan:
         if old == new:
+            not_renamed.append(f"{old.name}: {info}")
+            continue
+        # Checked again here, not only in the plan: analysing the other files
+        # can take long enough for the name to be taken in the meantime. On
+        # macOS and Linux rename would replace that file without a word.
+        if os.path.lexists(new):
+            not_renamed.append(f"{old.name}: {new.name} already exists")
             continue
         try:
             old.rename(new)
@@ -409,12 +494,20 @@ async def rename_with_metadata(
     record_batch(performed)
 
     result = f"Renamed {renamed}/{len(plan)} files\n"
+    if not_renamed:
+        result += f"\nNot renamed ({len(not_renamed)}):\n"
+        for note in not_renamed:
+            result += f"  - {note}\n"
     if errors:
         result += f"\n{len(errors)} errors:\n"
         for err in errors:
             result += f"  - {err}\n"
+    result += repeat_note
     if renamed:
         result += "\nTo reverse this, call undo_rename().\n"
+    else:
+        # undo_rename would offer the batch before this one.
+        result += "\nNothing was renamed, so there is nothing new to undo.\n"
     return result
 
 
@@ -447,7 +540,8 @@ async def undo_rename(confirm: bool = False) -> str:
         if not new.exists():
             blocked.append(f"{new.name} — no longer there; moved or renamed again since")
             blocked_entries.append(entry)
-        elif old.exists():
+        # lexists: a broken shortcut on the old name would be replaced.
+        elif os.path.lexists(old):
             blocked.append(f"{new.name} — cannot restore, {old.name} already exists")
             blocked_entries.append(entry)
         else:
@@ -512,12 +606,13 @@ async def sort_samples(
 ) -> str:
     """Sort samples matching a keyword into categorized subfolders.
 
+    destination must be a full folder path, or start with ~ for the home folder.
     Default categories: Kicks, Snares, Claps, HiHats, Percussion, Bass, FX, Loops, Other.
     First call returns a PREVIEW. Call again with confirm=true to execute.
     """
-    matches = search_all_libraries(source_keyword, max_results)
-    if not matches:
-        return f"No samples found matching '{source_keyword}' across all libraries"
+    dest_path, dest_error = check_destination(destination)
+    if dest_error:
+        return dest_error
 
     cat_list = [
         c.strip()
@@ -525,6 +620,19 @@ async def sort_samples(
             categories or "Kicks,Snares,Claps,HiHats,Percussion,Bass,FX,Loops,Other"
         ).split(",")
     ]
+    outside = [c for c in cat_list if not stays_inside(c)]
+    if outside:
+        return (
+            f"ERROR: These categories would put files outside {dest_path}: "
+            + ", ".join(f"'{c}'" for c in outside)
+            + ". Nothing was copied or moved.\n"
+            "Use folder names such as Kicks, or Drums/Kicks for a folder inside another."
+        )
+
+    matches = search_all_libraries(source_keyword, max_results)
+    if not matches:
+        return f"No samples found matching '{source_keyword}' across all libraries"
+
     if "Other" in cat_list:
         cat_list.remove("Other")
     cat_list.append("Other")
@@ -547,10 +655,9 @@ async def sort_samples(
         sorted_files[matched_cat].append((path, library_name))
 
     action = "MOVE" if move else "COPY"
-    dest_path = Path(destination)
 
     if not confirm:
-        result = f"PREVIEW -- Sort {len(matches)} samples into {destination}:\n\n"
+        result = f"PREVIEW -- Sort {len(matches)} samples into {dest_path}:\n\n"
         for cat, files in sorted_files.items():
             if not files:
                 continue
@@ -589,7 +696,7 @@ async def sort_samples(
         total_done += done
 
     action_past = "moved" if move else "copied"
-    result = f"{action_past.capitalize()} {total_done}/{len(matches)} samples into {destination}:\n\n"
+    result = f"{action_past.capitalize()} {total_done}/{len(matches)} samples into {dest_path}:\n\n"
     for cat, count in summary.items():
         result += f"  {cat}/: {count} files\n"
     if errors:

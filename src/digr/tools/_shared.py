@@ -664,14 +664,83 @@ def parse_filepaths(filepaths) -> list[str]:
     return []
 
 
+def check_destination(destination: str) -> tuple[Path | None, str]:
+    """Turn a caller's destination into a full folder path, or say why not.
+
+    Returns ``(path, "")`` when the destination is usable and ``(None, error)``
+    when it is not. ``~`` means the home folder. Anything that is still not a
+    full path afterwards is refused: a relative name resolves against whatever
+    folder the server happens to be running from, which is never where the
+    caller meant, and the caller cannot see that folder to notice.
+
+    The path returned is the one to write to AND the one to show, so a reply
+    always names the place the files land.
+    """
+    typed = destination.strip()
+    full = typed
+    # Only "~" on its own or "~" and a separator. "~name" means another user's
+    # home folder, which is never what a producer naming a folder intends, and
+    # on Windows it resolves to a place that need not exist.
+    if typed == "~" or (typed[:1] == "~" and typed[1:2] in ("/", os.sep)):
+        home = os.path.expanduser("~")
+        # With no home folder set, "~" comes back unchanged or as the top of
+        # the disk, and "~/Brass" must not become "/Brass".
+        if not os.path.isabs(home) or home == os.path.dirname(home):
+            return None, (
+                f"ERROR: '{typed}' starts from the home folder, and the home folder "
+                "could not be found. Nothing was copied or moved.\n"
+                "Ask where the files should go, and give a full path without '~'."
+            )
+        full = home + typed[1:]
+
+    if not Path(full).is_absolute():
+        return None, (
+            f"ERROR: '{typed or '(empty)'}' is not a full folder path, so there is no "
+            "way to tell where the files would land. Nothing was copied or moved.\n"
+            "Ask where the files should go, and give a full path "
+            "(for example ~/Music/Brass sketch, or on Windows "
+            "C:\\Users\\name\\Music\\Brass sketch)."
+        )
+
+    path = Path(os.path.normpath(full))
+    if os.path.exists(path) and not os.path.isdir(path):
+        return None, (
+            f"ERROR: '{path}' is a file, not a folder. Nothing was copied or moved.\n"
+            "Ask which folder the files should go in."
+        )
+    return path, ""
+
+
+def is_plain_name(name: str) -> bool:
+    """True when ``name`` can only ever be part of a file name.
+
+    Both kinds of slash and the colon are refused on every system, not only
+    where they separate folders, so a name behaves the same wherever it is used.
+    """
+    return not any(c in name for c in "/\\:")
+
+
+def stays_inside(subfolder: str) -> bool:
+    """True when ``subfolder`` lands inside whatever folder it is joined to.
+
+    Nested folders ("Drums/Kicks") are fine. Starting from the top of a disk,
+    naming a drive or going up with ".." is not: joining any of those can
+    replace or climb out of the folder in front of it.
+    """
+    parts = subfolder.replace("\\", "/").split("/")
+    return ":" not in subfolder and ".." not in parts and not subfolder.startswith(("/", "\\"))
+
+
 def copy_or_move(src: Path, dest_dir: Path, move: bool = False) -> Path:
     """Copy or move a file to a destination directory, handling name collisions."""
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / src.name
-    if dest.exists():
+    # lexists, not exists: a copy onto a broken shortcut would be written
+    # wherever the shortcut points, outside this folder.
+    if os.path.lexists(dest):
         stem, suffix = dest.stem, dest.suffix
         i = 1
-        while dest.exists():
+        while os.path.lexists(dest):
             dest = dest_dir / f"{stem}_{i}{suffix}"
             i += 1
     if move:
