@@ -540,7 +540,8 @@ async def undo_rename(confirm: bool = False) -> str:
         if not new.exists():
             blocked.append(f"{new.name} — no longer there; moved or renamed again since")
             blocked_entries.append(entry)
-        elif old.exists():
+        # lexists: a broken shortcut on the old name would be replaced.
+        elif os.path.lexists(old):
             blocked.append(f"{new.name} — cannot restore, {old.name} already exists")
             blocked_entries.append(entry)
         else:

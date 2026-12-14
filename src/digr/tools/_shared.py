@@ -735,10 +735,12 @@ def copy_or_move(src: Path, dest_dir: Path, move: bool = False) -> Path:
     """Copy or move a file to a destination directory, handling name collisions."""
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / src.name
-    if dest.exists():
+    # lexists, not exists: a copy onto a broken shortcut would be written
+    # wherever the shortcut points, outside this folder.
+    if os.path.lexists(dest):
         stem, suffix = dest.stem, dest.suffix
         i = 1
-        while dest.exists():
+        while os.path.lexists(dest):
             dest = dest_dir / f"{stem}_{i}{suffix}"
             i += 1
     if move:
