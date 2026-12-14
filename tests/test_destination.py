@@ -14,7 +14,7 @@ import os
 
 import pytest
 
-from digr.tools._shared import check_destination
+from digr.tools._shared import check_destination, set_last_search_results
 from digr.tools.organize import (
     collect_samples,
     collect_search_results,
@@ -200,3 +200,16 @@ def test_the_refusal_gives_an_example_that_works_on_each_system():
 )
 def test_each_tool_description_states_the_full_path_rule(tool):
     assert "full folder path" in tool.__doc__
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("confirm", [False, True])
+async def test_a_missing_search_is_mentioned_before_the_destination(confirm):
+    """Result numbers mean nothing until there is a search, so that is the first
+    thing to put right, whatever the destination looks like."""
+    set_last_search_results([])
+
+    result = await collect_search_results("1", "Brass sketch", confirm=confirm)
+
+    assert "search_samples" in result
+    assert "full path" not in result

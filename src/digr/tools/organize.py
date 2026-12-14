@@ -190,10 +190,6 @@ async def collect_search_results(
     destination must be a full folder path, or start with ~ for the home folder.
     First call returns a PREVIEW. Call again with confirm=true to execute.
     """
-    dest_path, dest_error = check_destination(destination)
-    if dest_error:
-        return dest_error
-
     last_results = get_last_search_results()
     if not last_results:
         return (
@@ -202,6 +198,10 @@ async def collect_search_results(
             "list_all_samples_in_folder) first, "
             "then use collect_search_results with the result numbers."
         )
+
+    dest_path, dest_error = check_destination(destination)
+    if dest_error:
+        return dest_error
 
     indices = parse_result_numbers(result_numbers)
     if not indices:
