@@ -664,6 +664,27 @@ def parse_filepaths(filepaths) -> list[str]:
     return []
 
 
+def check_destination(destination: str) -> tuple[Path | None, str]:
+    """Turn a caller's destination into a full folder path, or say why not.
+
+    Returns ``(path, "")`` when the destination is usable and ``(None, error)``
+    when it is not. ``~`` means the home folder. Anything that is still not a
+    full path afterwards is refused: a relative name resolves against whatever
+    folder the server happens to be running from, which is never where the
+    caller meant, and the caller cannot see that folder to notice.
+    """
+    path = Path(destination.strip()).expanduser()
+    if path.is_absolute():
+        return path, ""
+    shown = destination.strip() or "(empty)"
+    return None, (
+        f"ERROR: '{shown}' is not a full folder path, so there is no way to tell "
+        "where the files would land. Nothing was copied or moved.\n"
+        "Ask where the files should go, and give a full path "
+        "(for example ~/Music/Brass sketch, or /Users/name/Music/Brass sketch)."
+    )
+
+
 def copy_or_move(src: Path, dest_dir: Path, move: bool = False) -> Path:
     """Copy or move a file to a destination directory, handling name collisions."""
     dest_dir.mkdir(parents=True, exist_ok=True)

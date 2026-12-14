@@ -15,6 +15,7 @@ from ._query import (
 from ._rename_log import MAX_BATCHES, last_batch, record_batch, replace_last_batch
 from ._shared import (
     audio_warming_message,
+    check_destination,
     copy_or_move,
     get_last_search_results,
     get_libraries,
@@ -37,16 +38,19 @@ async def collect_samples(
 
     First call returns a PREVIEW. Call again with confirm=true to execute.
     """
+    dest_path, dest_error = check_destination(destination)
+    if dest_error:
+        return dest_error
+
     matches = search_all_libraries(keyword, max_results)
     if not matches:
         return f"No samples found matching '{keyword}' across all libraries"
 
     action = "MOVE" if move else "COPY"
-    dest_path = Path(destination)
 
     if not confirm:
         result = f"PREVIEW -- {action} {len(matches)} samples to:\n"
-        result += f"   {destination}\n"
+        result += f"   {dest_path}\n"
         if flatten:
             result += "   (flatten: all files into one folder)\n"
         result += "\nFiles:\n"
@@ -84,7 +88,7 @@ async def collect_samples(
             errors.append(f"{src.name}: {e}")
 
     action_past = "moved" if move else "copied"
-    result = f"{action_past.capitalize()} {copied}/{len(matches)} samples to {destination}\n"
+    result = f"{action_past.capitalize()} {copied}/{len(matches)} samples to {dest_path}\n"
     if errors:
         result += f"\n{len(errors)} errors:\n"
         for err in errors:
@@ -107,8 +111,11 @@ async def copy_samples(
     if not paths:
         return "ERROR: No file paths provided"
 
+    dest_path, dest_error = check_destination(destination)
+    if dest_error:
+        return dest_error
+
     action = "MOVE" if move else "COPY"
-    dest_path = Path(destination)
 
     # Validate all paths and identify their libraries
     file_info: list[tuple[Path, str]] = []
@@ -128,7 +135,7 @@ async def copy_samples(
 
     if not confirm:
         result = f"PREVIEW -- {action} {len(file_info)} file(s) to:\n"
-        result += f"   {destination}\n\n"
+        result += f"   {dest_path}\n\n"
         result += "Files:\n"
         for i, (src, lib_name) in enumerate(file_info, 1):
             result += f"  {i}. {src.name} ({lib_name})\n"
@@ -152,7 +159,7 @@ async def copy_samples(
             errors.append(f"{src.name}: {e}")
 
     action_past = "moved" if move else "copied"
-    result = f"{action_past.capitalize()} {done}/{len(file_info)} file(s) to {destination}\n"
+    result = f"{action_past.capitalize()} {done}/{len(file_info)} file(s) to {dest_path}\n"
     if missing:
         result += f"Skipped {len(missing)} missing file(s)\n"
     if errors:
@@ -176,6 +183,10 @@ async def collect_search_results(
     its name.
     First call returns a PREVIEW. Call again with confirm=true to execute.
     """
+    dest_path, dest_error = check_destination(destination)
+    if dest_error:
+        return dest_error
+
     last_results = get_last_search_results()
     if not last_results:
         return (
@@ -209,11 +220,10 @@ async def collect_search_results(
         )
 
     action = "MOVE" if move else "COPY"
-    dest_path = Path(destination)
 
     if not confirm:
         result = f"PREVIEW -- {action} {len(selected)} file(s) to:\n"
-        result += f"   {destination}\n\n"
+        result += f"   {dest_path}\n\n"
         result += "Files:\n"
         for i, (path, library_name) in enumerate(selected, 1):
             result += f"  {i}. {Path(path).name} ({library_name})\n"
@@ -236,7 +246,7 @@ async def collect_search_results(
             errors.append(f"{src.name}: {e}")
 
     action_past = "moved" if move else "copied"
-    result = f"{action_past.capitalize()} {done}/{len(selected)} file(s) to {destination}\n"
+    result = f"{action_past.capitalize()} {done}/{len(selected)} file(s) to {dest_path}\n"
     if errors:
         result += f"\n{len(errors)} error(s):\n"
         for err in errors:
@@ -515,6 +525,10 @@ async def sort_samples(
     Default categories: Kicks, Snares, Claps, HiHats, Percussion, Bass, FX, Loops, Other.
     First call returns a PREVIEW. Call again with confirm=true to execute.
     """
+    dest_path, dest_error = check_destination(destination)
+    if dest_error:
+        return dest_error
+
     matches = search_all_libraries(source_keyword, max_results)
     if not matches:
         return f"No samples found matching '{source_keyword}' across all libraries"
@@ -547,10 +561,9 @@ async def sort_samples(
         sorted_files[matched_cat].append((path, library_name))
 
     action = "MOVE" if move else "COPY"
-    dest_path = Path(destination)
 
     if not confirm:
-        result = f"PREVIEW -- Sort {len(matches)} samples into {destination}:\n\n"
+        result = f"PREVIEW -- Sort {len(matches)} samples into {dest_path}:\n\n"
         for cat, files in sorted_files.items():
             if not files:
                 continue
@@ -589,7 +602,7 @@ async def sort_samples(
         total_done += done
 
     action_past = "moved" if move else "copied"
-    result = f"{action_past.capitalize()} {total_done}/{len(matches)} samples into {destination}:\n\n"
+    result = f"{action_past.capitalize()} {total_done}/{len(matches)} samples into {dest_path}:\n\n"
     for cat, count in summary.items():
         result += f"  {cat}/: {count} files\n"
     if errors:
