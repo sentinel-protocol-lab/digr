@@ -21,9 +21,11 @@ from ._shared import (
     get_last_search_results,
     get_libraries,
     identify_library,
+    is_plain_name,
     parse_filepaths,
     parse_result_numbers,
     search_all_libraries,
+    stays_inside,
 )
 
 
@@ -307,6 +309,13 @@ async def rename_with_metadata(
     if not needs_audio and not prefix:
         return "ERROR: Nothing to do. Provide a prefix, or set include_bpm/include_key to true."
 
+    if prefix and not is_plain_name(prefix):
+        return (
+            f"ERROR: The prefix '{prefix}' contains a slash or a colon. A prefix only "
+            "changes the file's name, never its folder. Nothing was renamed.\n"
+            "Ask for a prefix without '/', '\\' or ':'."
+        )
+
     # Analyze all files and build rename plan
     plan: list[tuple[Path, Path, str]] = []
     # New names already promised to an earlier file in this batch, so two files
@@ -566,16 +575,25 @@ async def sort_samples(
     if dest_error:
         return dest_error
 
-    matches = search_all_libraries(source_keyword, max_results)
-    if not matches:
-        return f"No samples found matching '{source_keyword}' across all libraries"
-
     cat_list = [
         c.strip()
         for c in (
             categories or "Kicks,Snares,Claps,HiHats,Percussion,Bass,FX,Loops,Other"
         ).split(",")
     ]
+    outside = [c for c in cat_list if not stays_inside(c)]
+    if outside:
+        return (
+            f"ERROR: These categories would put files outside {dest_path}: "
+            + ", ".join(f"'{c}'" for c in outside)
+            + ". Nothing was copied or moved.\n"
+            "Use folder names such as Kicks, or Drums/Kicks for a folder inside another."
+        )
+
+    matches = search_all_libraries(source_keyword, max_results)
+    if not matches:
+        return f"No samples found matching '{source_keyword}' across all libraries"
+
     if "Other" in cat_list:
         cat_list.remove("Other")
     cat_list.append("Other")

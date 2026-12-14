@@ -711,6 +711,26 @@ def check_destination(destination: str) -> tuple[Path | None, str]:
     return path, ""
 
 
+def is_plain_name(name: str) -> bool:
+    """True when ``name`` can only ever be part of a file name.
+
+    Both kinds of slash and the colon are refused on every system, not only
+    where they separate folders, so a name behaves the same wherever it is used.
+    """
+    return not any(c in name for c in "/\\:")
+
+
+def stays_inside(subfolder: str) -> bool:
+    """True when ``subfolder`` lands inside whatever folder it is joined to.
+
+    Nested folders ("Drums/Kicks") are fine. Starting from the top of a disk,
+    naming a drive or going up with ".." is not: joining any of those can
+    replace or climb out of the folder in front of it.
+    """
+    parts = subfolder.replace("\\", "/").split("/")
+    return ":" not in subfolder and ".." not in parts and not subfolder.startswith(("/", "\\"))
+
+
 def copy_or_move(src: Path, dest_dir: Path, move: bool = False) -> Path:
     """Copy or move a file to a destination directory, handling name collisions."""
     dest_dir.mkdir(parents=True, exist_ok=True)
