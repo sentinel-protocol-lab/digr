@@ -37,6 +37,7 @@ async def collect_samples(
 ) -> str:
     """Copy or move samples matching a keyword into a destination folder.
 
+    destination must be a full folder path, or start with ~ for the home folder.
     First call returns a PREVIEW. Call again with confirm=true to execute.
     """
     dest_path, dest_error = check_destination(destination)
@@ -105,6 +106,7 @@ async def copy_samples(
 ) -> str:
     """Copy or move specific audio files by their exact file paths into a destination folder.
 
+    destination must be a full folder path, or start with ~ for the home folder.
     First call returns a PREVIEW. Call again with confirm=true to execute.
     Accepts filepaths as a JSON array of strings.
     """
@@ -182,6 +184,7 @@ async def collect_search_results(
     use the result numbers it printed (e.g., '1,3,7' or '1-5') to select files. Each number
     means the file printed beside it; a file's full path is the folder line above it plus
     its name.
+    destination must be a full folder path, or start with ~ for the home folder.
     First call returns a PREVIEW. Call again with confirm=true to execute.
     """
     dest_path, dest_error = check_destination(destination)
@@ -555,6 +558,7 @@ async def sort_samples(
 ) -> str:
     """Sort samples matching a keyword into categorized subfolders.
 
+    destination must be a full folder path, or start with ~ for the home folder.
     Default categories: Kicks, Snares, Claps, HiHats, Percussion, Bass, FX, Loops, Other.
     First call returns a PREVIEW. Call again with confirm=true to execute.
     """

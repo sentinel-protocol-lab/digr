@@ -672,17 +672,43 @@ def check_destination(destination: str) -> tuple[Path | None, str]:
     full path afterwards is refused: a relative name resolves against whatever
     folder the server happens to be running from, which is never where the
     caller meant, and the caller cannot see that folder to notice.
+
+    The path returned is the one to write to AND the one to show, so a reply
+    always names the place the files land.
     """
-    path = Path(destination.strip()).expanduser()
-    if path.is_absolute():
-        return path, ""
-    shown = destination.strip() or "(empty)"
-    return None, (
-        f"ERROR: '{shown}' is not a full folder path, so there is no way to tell "
-        "where the files would land. Nothing was copied or moved.\n"
-        "Ask where the files should go, and give a full path "
-        "(for example ~/Music/Brass sketch, or /Users/name/Music/Brass sketch)."
-    )
+    typed = destination.strip()
+    full = typed
+    # Only "~" on its own or "~" and a separator. "~name" means another user's
+    # home folder, which is never what a producer naming a folder intends, and
+    # on Windows it resolves to a place that need not exist.
+    if typed == "~" or (typed[:1] == "~" and typed[1:2] in ("/", os.sep)):
+        home = os.path.expanduser("~")
+        # With no home folder set, "~" comes back unchanged or as the top of
+        # the disk, and "~/Brass" must not become "/Brass".
+        if not os.path.isabs(home) or home == os.path.dirname(home):
+            return None, (
+                f"ERROR: '{typed}' starts from the home folder, and the home folder "
+                "could not be found. Nothing was copied or moved.\n"
+                "Ask where the files should go, and give a full path without '~'."
+            )
+        full = home + typed[1:]
+
+    if not Path(full).is_absolute():
+        return None, (
+            f"ERROR: '{typed or '(empty)'}' is not a full folder path, so there is no "
+            "way to tell where the files would land. Nothing was copied or moved.\n"
+            "Ask where the files should go, and give a full path "
+            "(for example ~/Music/Brass sketch, or on Windows "
+            "C:\\Users\\name\\Music\\Brass sketch)."
+        )
+
+    path = Path(os.path.normpath(full))
+    if os.path.exists(path) and not os.path.isdir(path):
+        return None, (
+            f"ERROR: '{path}' is a file, not a folder. Nothing was copied or moved.\n"
+            "Ask which folder the files should go in."
+        )
+    return path, ""
 
 
 def copy_or_move(src: Path, dest_dir: Path, move: bool = False) -> Path:
