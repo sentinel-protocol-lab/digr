@@ -1,6 +1,7 @@
 """Organize tools: collect_samples, copy_samples, collect_search_results, sort_samples, rename_with_metadata."""
 
 import os
+import unicodedata
 from pathlib import Path
 from typing import Union
 
@@ -260,6 +261,23 @@ async def collect_search_results(
     return result
 
 
+def _listing_key(path: Path) -> tuple:
+    """Equal for two spellings of one file, different for two files.
+
+    The disk's own numbers for the file and its folder see through a folder
+    shortcut. The name is part of the key because a linked copy shares the
+    file number while having a name of its own to change; capitals and accent
+    encoding are evened out because many disks ignore them.
+    """
+    info = os.lstat(path)
+    folder = os.stat(path.parent)
+    if not (info.st_ino and folder.st_ino):
+        # Some disks have no file numbers, which would make every file look alike.
+        return (os.path.normcase(path),)
+    name = unicodedata.normalize("NFC", path.name).casefold()
+    return (info.st_dev, info.st_ino, folder.st_dev, folder.st_ino, name)
+
+
 async def rename_with_metadata(
     filepaths: Union[list[str], str],
     prefix: str | None = None,
@@ -321,16 +339,23 @@ async def rename_with_metadata(
     # New names already promised to an earlier file in this batch, so two files
     # cannot be sent to the same name.
     claimed: dict[str, str] = {}
-    # Files left alone because their new name was taken, with the reason, so
-    # the result can say so (a plain "no changes" skip needs no report).
-    skipped: list[str] = []
+    listed: set[tuple] = set()
+    repeats: list[str] = []
     for filepath in paths:
-        src = Path(filepath)
+        # A full path, because the undo log outlives the folder Digr is
+        # running from now.
+        src = Path(filepath).absolute()
         if not src.exists():
             plan.append((src, src, "FILE NOT FOUND"))
             continue
 
         try:
+            key = _listing_key(src)
+            if key in listed:
+                repeats.append(src.name)
+                continue
+            listed.add(key)
+
             parts = []
             # Tags the file already carries. Reported so the preview explains
             # why it is shorter than the caller asked for, rather than looking
@@ -406,7 +431,6 @@ async def rename_with_metadata(
                     reason = None
                     claimed[claim] = src.name
                 if reason:
-                    skipped.append(f"{src.name}: {reason}")
                     plan.append((src, src, reason))
                     continue
             info_parts = []
@@ -421,6 +445,10 @@ async def rename_with_metadata(
         except Exception as e:
             plan.append((src, src, f"ANALYSIS ERROR: {e}"))
 
+    repeat_note = (
+        f"\nListed more than once, counted once: {', '.join(repeats)}\n" if repeats else ""
+    )
+
     if not confirm:
         result = "PREVIEW -- Rename plan:\n\n"
         for old, new, info in plan:
@@ -428,6 +456,8 @@ async def rename_with_metadata(
                 result += f"  {old.name} -- {info} (SKIPPED)\n"
             else:
                 result += f"  {old.name}\n  -> {new.name} ({info})\n\n"
+        if repeat_note:
+            result += repeat_note + "\n"
         result += f"ACTION REQUIRED: Call again with confirm=true to rename these {len(plan)} files."
         result += "\nThis will modify filenames permanently."
         return result
@@ -435,17 +465,21 @@ async def rename_with_metadata(
     # Execute mode
     renamed = 0
     errors = []
+    # Every file left as it was, with the reason, so the reply accounts for
+    # each one and not only for a total.
+    not_renamed: list[str] = []
     # Only the renames that actually landed, so the undo log never claims one
     # that did not happen.
     performed: list[tuple[Path, Path]] = []
     for old, new, info in plan:
         if old == new:
+            not_renamed.append(f"{old.name}: {info}")
             continue
         # Checked again here, not only in the plan: analysing the other files
         # can take long enough for the name to be taken in the meantime. On
         # macOS and Linux rename would replace that file without a word.
         if os.path.lexists(new):
-            skipped.append(f"{old.name}: {new.name} already exists")
+            not_renamed.append(f"{old.name}: {new.name} already exists")
             continue
         try:
             old.rename(new)
@@ -460,16 +494,20 @@ async def rename_with_metadata(
     record_batch(performed)
 
     result = f"Renamed {renamed}/{len(plan)} files\n"
-    if skipped:
-        result += f"\nSkipped {len(skipped)} so no existing file is overwritten:\n"
-        for note in skipped:
+    if not_renamed:
+        result += f"\nNot renamed ({len(not_renamed)}):\n"
+        for note in not_renamed:
             result += f"  - {note}\n"
     if errors:
         result += f"\n{len(errors)} errors:\n"
         for err in errors:
             result += f"  - {err}\n"
+    result += repeat_note
     if renamed:
         result += "\nTo reverse this, call undo_rename().\n"
+    else:
+        # undo_rename would offer the batch before this one.
+        result += "\nNothing was renamed, so there is nothing new to undo.\n"
     return result
 
 
