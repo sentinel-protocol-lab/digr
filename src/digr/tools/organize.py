@@ -1,5 +1,6 @@
 """Organize tools: collect_samples, copy_samples, collect_search_results, sort_samples, rename_with_metadata."""
 
+import os
 from pathlib import Path
 from typing import Union
 
@@ -265,6 +266,7 @@ async def rename_with_metadata(
 
     First call returns a PREVIEW of old -> new names. Call again with confirm=true to execute.
     Prefix-only renaming needs no audio analysis. BPM/key detection requires the [audio] extras.
+    A file is never renamed onto a name that is already taken: it is skipped and listed.
 
     include_bpm and include_key default to FALSE and must be asked for. Both
     write a permanent, un-typed-back change to the user's filenames on the
@@ -304,6 +306,12 @@ async def rename_with_metadata(
 
     # Analyze all files and build rename plan
     plan: list[tuple[Path, Path, str]] = []
+    # New names already promised to an earlier file in this batch, so two files
+    # cannot be sent to the same name.
+    claimed: dict[str, str] = {}
+    # Files left alone because their new name was taken, with the reason, so
+    # the result can say so (a plain "no changes" skip needs no report).
+    skipped: list[str] = []
     for filepath in paths:
         src = Path(filepath)
         if not src.exists():
@@ -374,6 +382,21 @@ async def rename_with_metadata(
                 new_name += "_" + "_".join(parts)
             new_name += suffix
             new_path = src.parent / new_name
+            if new_path != src:
+                # lexists, not exists: a broken shortcut sitting on the name is
+                # still a name that rename would replace.
+                claim = os.path.normcase(os.path.abspath(new_path))
+                if os.path.lexists(new_path):
+                    reason = f"{new_name} already exists"
+                elif claim in claimed:
+                    reason = f"{new_name} is already the new name of {claimed[claim]}"
+                else:
+                    reason = None
+                    claimed[claim] = src.name
+                if reason:
+                    skipped.append(f"{src.name}: {reason}")
+                    plan.append((src, src, reason))
+                    continue
             info_parts = []
             if prefix:
                 info_parts.append(f"prefix: {prefix}")
@@ -406,6 +429,12 @@ async def rename_with_metadata(
     for old, new, info in plan:
         if old == new:
             continue
+        # Checked again here, not only in the plan: analysing the other files
+        # can take long enough for the name to be taken in the meantime. On
+        # macOS and Linux rename would replace that file without a word.
+        if os.path.lexists(new):
+            skipped.append(f"{old.name}: {new.name} already exists")
+            continue
         try:
             old.rename(new)
             renamed += 1
@@ -419,6 +448,10 @@ async def rename_with_metadata(
     record_batch(performed)
 
     result = f"Renamed {renamed}/{len(plan)} files\n"
+    if skipped:
+        result += f"\nSkipped {len(skipped)} so no existing file is overwritten:\n"
+        for note in skipped:
+            result += f"  - {note}\n"
     if errors:
         result += f"\n{len(errors)} errors:\n"
         for err in errors:
