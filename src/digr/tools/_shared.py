@@ -968,11 +968,72 @@ def copy_or_move(
     if place.target is None:
         return place.existing
     dest_dir.mkdir(parents=True, exist_ok=True)
-    if move:
-        shutil.move(str(src), str(place.target))
-    else:
-        shutil.copy2(str(src), str(place.target))
+    if not move:
+        _copy_whole(src, place.target)
+        return place.target
+    try:
+        os.rename(src, place.target)
+    except OSError:
+        # A rename cannot reach another drive, so the file is copied there and
+        # the original deleted once the copy is complete.
+        if os.path.lexists(place.target):
+            raise
+        if os.path.islink(src):
+            # The shortcut itself moves, not a copy of what it points to.
+            shutil.move(str(src), str(place.target))
+            return place.target
+        _copy_whole(src, place.target)
+        try:
+            os.unlink(src)
+        except OSError as e:
+            raise OSError(
+                f"copied to {place.target}, but the original could not be deleted, "
+                f"so the file is now in both places ({e})"
+            ) from e
     return place.target
+
+
+# On the end of a copy's name until every byte is there.
+UNFINISHED = ".digr-unfinished"
+
+
+def _copy_whole(src: Path, target: Path) -> None:
+    """Copy a file so that ``target`` only ever names a complete one.
+
+    A full disk or an unplugged drive can stop a copy part way. Under the real
+    name, that half file would look like a good one.
+    """
+    # Cut short because disks limit the length of a name.
+    name = target.name[:50] + UNFINISHED
+    partial = target.with_name(name)
+    # Made here and nowhere else: one left by an earlier copy, or by another
+    # running now, is not ours to write over or to remove.
+    i = 1
+    while True:
+        try:
+            open(partial, "xb").close()
+            break
+        except FileExistsError:
+            partial = target.with_name(f"{name}-{i}")
+            i += 1
+    try:
+        shutil.copyfile(src, partial)
+        # On macOS and Linux a rename replaces whatever has the name.
+        if os.path.lexists(target):
+            raise FileExistsError(f"{target.name} appeared in that folder during the copy")
+        os.rename(partial, target)
+    except BaseException:
+        try:
+            os.unlink(partial)
+        except OSError:
+            pass
+        raise
+    # Last, because a locked original makes a locked copy, which could not be
+    # renamed. The file is whole by now, so a date that won't copy is no failure.
+    try:
+        shutil.copystat(src, target)
+    except OSError:
+        pass
 
 
 def parse_result_numbers(result_numbers: str) -> list[int]:
