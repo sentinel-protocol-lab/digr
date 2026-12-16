@@ -19,6 +19,7 @@ from digr.tools.organize import (
     copy_samples,
     rename_with_metadata,
     sort_samples,
+    undo_rename,
 )
 from digr.tools.search import search_samples
 from tests.conftest import preview_code, preview_first, search_code
@@ -318,6 +319,54 @@ async def test_a_rename_with_nothing_to_do_asks_for_nothing(library):
 
 
 # ---------------------------------------------------------------------------
+# Putting old names back is a rename too
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["", "zzzzz"])
+async def test_undo_going_straight_ahead_changes_nothing(code, library, tmp_path):
+    await preview_first(rename_with_metadata, str(library / "Pack" / "kick_a.wav"), prefix="p")
+    before = _snapshot(tmp_path)
+
+    reply = await undo_rename(confirm=True, preview_code=code)
+
+    assert reply.startswith("NOT DONE: nothing was renamed")
+    assert "PREVIEW -- Undo" in reply
+    assert _snapshot(tmp_path) == before
+    # Still in the history, and the preview that came back can be approved.
+    done = await undo_rename(confirm=True, preview_code=preview_code(reply))
+    assert "Restored 1/1" in done
+    assert (library / "Pack" / "kick_a.wav").read_text() == "A"
+
+
+@pytest.mark.asyncio
+async def test_undo_never_reverses_a_batch_the_preview_did_not_show(library, tmp_path):
+    """Another chat can rename files between the preview and the go-ahead, and
+    its batch is then the most recent one."""
+    await preview_first(rename_with_metadata, str(library / "Pack" / "kick_a.wav"), prefix="p")
+    code = preview_code(await undo_rename())
+    await preview_first(rename_with_metadata, str(library / "Pack" / "kick_b.wav"), prefix="q")
+    before = _snapshot(tmp_path)
+
+    reply = await undo_rename(confirm=True, preview_code=code)
+
+    assert DIFFERENT in reply
+    assert "q_kick_b.wav" in reply
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.asyncio
+async def test_an_undo_preview_says_where_the_files_are(library):
+    await preview_first(rename_with_metadata, str(library / "Pack" / "kick_a.wav"), prefix="p")
+
+    preview = await undo_rename()
+
+    assert "Renaming 1 file(s) from: Test Library (1)" in preview
+    assert "ask for their go-ahead" in preview
+
+
+# ---------------------------------------------------------------------------
 # The preview says where the files come from
 # ---------------------------------------------------------------------------
 
@@ -418,6 +467,7 @@ async def test_every_tool_that_moves_or_renames_offers_the_code():
         "collect_search_results",
         "sort_samples",
         "rename_with_metadata",
+        "undo_rename",
     ):
         assert "preview_code" in tools[name].input_schema["properties"], name
         assert "preview_code" in tools[name].description, name

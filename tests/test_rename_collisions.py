@@ -251,7 +251,7 @@ async def test_undo_works_from_another_folder_after_a_relative_path(tmp_path, mo
     monkeypatch.chdir(here)
     await preview_first(rename_with_metadata, "kick.wav", prefix="p")
     monkeypatch.chdir(elsewhere)
-    await undo_rename(confirm=True)
+    await preview_first(undo_rename)
 
     assert (here / "kick.wav").read_bytes() == b"KICK"
 

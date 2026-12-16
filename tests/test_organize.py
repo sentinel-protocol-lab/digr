@@ -333,7 +333,7 @@ async def test_undo_restores_a_prefix_rename(tmp_path):
     await preview_first(rename_with_metadata, str(path), prefix="DNB")
     assert (tmp_path / "DNB_untitled_loop.wav").exists()
 
-    result = await undo_rename(confirm=True)
+    result = await preview_first(undo_rename)
 
     assert (tmp_path / "untitled_loop.wav").exists()
     assert not (tmp_path / "DNB_untitled_loop.wav").exists()
@@ -356,7 +356,7 @@ async def test_undo_preview_restores_nothing(tmp_path):
 
 @pytest.mark.asyncio
 async def test_undo_with_no_history_says_so(tmp_path):
-    result = await undo_rename(confirm=True)
+    result = await preview_first(undo_rename)
     assert "ERROR" in result
     assert "No renames to undo" in result
 
@@ -370,7 +370,7 @@ async def test_undo_reverses_the_most_recent_batch_only(tmp_path):
     second = _write_loop(tmp_path, "two.wav", 120.0)
     await preview_first(rename_with_metadata, str(second), prefix="B")
 
-    await undo_rename(confirm=True)
+    await preview_first(undo_rename)
 
     assert (tmp_path / "two.wav").exists()  # newest batch reversed
     assert (tmp_path / "A_one.wav").exists()  # older batch untouched
@@ -383,8 +383,8 @@ async def test_a_second_undo_walks_back_to_the_previous_batch(tmp_path):
     second = _write_loop(tmp_path, "two.wav", 120.0)
     await preview_first(rename_with_metadata, str(second), prefix="B")
 
-    await undo_rename(confirm=True)
-    await undo_rename(confirm=True)
+    await preview_first(undo_rename)
+    await preview_first(undo_rename)
 
     assert (tmp_path / "one.wav").exists()
     assert (tmp_path / "two.wav").exists()
@@ -398,7 +398,7 @@ async def test_undo_skips_a_file_that_moved_since(tmp_path):
     await preview_first(rename_with_metadata, str(path), prefix="DNB")
     (tmp_path / "DNB_untitled_loop.wav").unlink()
 
-    result = await undo_rename(confirm=True)
+    result = await preview_first(undo_rename)
 
     assert "0/1" in result
     assert "no longer there" in result
@@ -412,7 +412,7 @@ async def test_undo_skips_when_the_original_name_is_taken(tmp_path):
     await preview_first(rename_with_metadata, str(path), prefix="DNB")
     _write_loop(tmp_path, "untitled_loop.wav", 90.0)  # something else claimed it
 
-    result = await undo_rename(confirm=True)
+    result = await preview_first(undo_rename)
 
     assert "already exists" in result
     assert (tmp_path / "DNB_untitled_loop.wav").exists()  # not clobbered
@@ -426,11 +426,11 @@ async def test_an_unreversed_entry_stays_in_the_history_for_a_retry(tmp_path):
     await preview_first(rename_with_metadata, str(path), prefix="DNB")
     blocker = _write_loop(tmp_path, "untitled_loop.wav", 90.0)
 
-    await undo_rename(confirm=True)
+    await preview_first(undo_rename)
     assert len(read_batches()) == 1  # kept, not dropped
 
     blocker.unlink()  # obstruction cleared
-    result = await undo_rename(confirm=True)
+    result = await preview_first(undo_rename)
 
     assert "1/1" in result
     assert (tmp_path / "untitled_loop.wav").exists()
@@ -470,7 +470,7 @@ async def test_a_corrupt_line_does_not_block_the_rest_of_the_history(tmp_path):
     log = history_path()
     log.write_text("not json at all\n" + log.read_text(encoding="utf-8"), encoding="utf-8")
 
-    result = await undo_rename(confirm=True)
+    result = await preview_first(undo_rename)
 
     assert (tmp_path / "untitled_loop.wav").exists()
     assert "1/1" in result

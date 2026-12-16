@@ -736,11 +736,12 @@ async def rename_with_metadata(
     return result
 
 
-async def undo_rename(confirm: bool = False) -> str:
+async def undo_rename(confirm: bool = False, preview_code: str = "") -> str:
     """Reverse the most recent rename_with_metadata batch, restoring old filenames.
 
-    First call returns a PREVIEW of what would be restored. Call again with
-    confirm=true to execute.
+    First call returns a PREVIEW of what would be restored. Show it to the user. Once
+    they say yes, call again with confirm=true and the preview_code it printed. Without
+    that code, or if anything changed since, nothing is renamed and a new preview comes back.
     """
     batch = last_batch()
     if batch is None:
@@ -772,8 +773,13 @@ async def undo_rename(confirm: bool = False) -> str:
         else:
             restorable.append((old, new, entry))
 
-    if not confirm:
-        result = f"PREVIEW -- Undo the rename batch from {when}:\n\n"
+    changes = [(new, old) for old, new, _ in restorable]
+    stop = ""
+    if confirm and changes:
+        stop = _turned_down(why_not_approved(preview_code, "restore", changes), "renamed")
+
+    if not confirm or stop:
+        result = stop + f"PREVIEW -- Undo the rename batch from {when}:\n\n"
         for old, new, _ in restorable:
             result += f"  {new.name}\n  -> {old.name}\n\n"
         if blocked:
@@ -783,11 +789,11 @@ async def undo_rename(confirm: bool = False) -> str:
             result += "\n"
         if not restorable:
             return result + "Nothing can be restored from this batch."
-        result += (
-            f"ACTION REQUIRED: Call again with confirm=true to restore "
-            f"these {len(restorable)} file(s)."
+        return (
+            result
+            + _approval_lines("restore", changes).lstrip("\n")
+            + f"these {len(restorable)} file(s)."
         )
-        return result
 
     restored = 0
     errors = []

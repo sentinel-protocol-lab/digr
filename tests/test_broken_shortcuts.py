@@ -48,7 +48,7 @@ async def test_undo_leaves_a_broken_shortcut_on_the_old_name_alone(tmp_path):
     _broken_shortcut(kick, tmp_path / "gone.wav")
 
     preview = await undo_rename(confirm=False)
-    result = await undo_rename(confirm=True)
+    result = await preview_first(undo_rename)
 
     for reply in (preview, result):
         assert "cannot restore, kick.wav already exists" in reply
@@ -57,5 +57,5 @@ async def test_undo_leaves_a_broken_shortcut_on_the_old_name_alone(tmp_path):
 
     # The entry is kept, so clearing the name makes the undo work.
     kick.unlink()
-    await undo_rename(confirm=True)
+    await preview_first(undo_rename)
     assert kick.read_bytes() == b"KICK"
