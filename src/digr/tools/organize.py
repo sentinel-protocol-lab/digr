@@ -58,9 +58,31 @@ class _Outcome:
         return sum(1 for place in self.places if place and place.target)
 
 
+def _once(files: list[tuple]) -> tuple[list[tuple], str]:
+    """Drop a file listed more than once, and say which. The path comes first in
+    each entry. A move would otherwise fail on the second one, and a copy would
+    report it as already there."""
+    kept: list[tuple] = []
+    repeats: list[str] = []
+    seen: set[tuple] = set()
+    for entry in files:
+        path = Path(entry[0]).absolute()
+        try:
+            key = _listing_key(path)
+        except OSError:
+            key = (str(path),)
+        if key in seen:
+            repeats.append(path.name)
+        else:
+            seen.add(key)
+            kept.append(entry)
+    return kept, _name_list("Listed more than once, counted once", repeats)
+
+
 def _plan(jobs: list[_Job]) -> _Outcome:
     """What would happen to each file. Touches nothing."""
-    return _Outcome(jobs, [choose_place(job.src, job.dest_dir) for job in jobs])
+    promised: dict[str, Path] = {}
+    return _Outcome(jobs, [choose_place(job.src, job.dest_dir, promised) for job in jobs])
 
 
 def _transfer(jobs: list[_Job], move: bool) -> _Outcome:
@@ -81,10 +103,18 @@ def _transfer(jobs: list[_Job], move: bool) -> _Outcome:
     return outcome
 
 
-def _mark(place: Place) -> str:
+def _why_left(src: Path, place: Place) -> str:
+    if place.existing == src:
+        return "already in this folder"
+    return f"same contents as {place.existing.name} in that folder"
+
+
+def _mark(src: Path, place: Place) -> str:
     """What a preview adds to a file's own line when it will not simply land."""
     if place.target is None:
-        return " -> will be left alone (already in this folder)"
+        return f" -> will be left alone ({_why_left(src, place)})"
+    if place.target.name != src.name:
+        return f" -> will be saved as {place.target.name} (a different file has that name)"
     return ""
 
 
@@ -102,6 +132,7 @@ def _name_list(heading: str, lines: list[str]) -> str:
 
 def _notes(outcome: _Outcome, dest_path: Path, preview: bool = False) -> str:
     """Name the files that did not simply land under their own name."""
+    renamed = []
     left_alone = []
     for job, place in zip(outcome.jobs, outcome.places):
         if place is None:
@@ -109,10 +140,14 @@ def _notes(outcome: _Outcome, dest_path: Path, preview: bool = False) -> str:
         # The folder is part of the name when the files go to several.
         name = (job.dest_dir.relative_to(dest_path) / job.src.name).as_posix()
         if place.target is None:
-            left_alone.append(f"{name}: already in this folder")
+            left_alone.append(f"{name}: {_why_left(job.src, place)}")
+        elif place.target.name != job.src.name:
+            renamed.append(f"{name} -> {place.target.name}")
+    saved = "Will be saved" if preview else "Saved"
+    left = "Will be left where they are" if preview else "Left where they were"
     return _name_list(
-        "Will be left where they are" if preview else "Left where they were", left_alone
-    )
+        f"{saved} under a new name, because a different file has that name", renamed
+    ) + _name_list(left, left_alone)
 
 
 def _what_next(plan: _Outcome, move: bool) -> str:
@@ -159,6 +194,7 @@ async def collect_samples(
         return f"No samples found matching '{keyword}' across all libraries"
 
     action = "MOVE" if move else "COPY"
+    matches, repeat_note = _once(matches)
     jobs = [
         _Job(Path(path), _collect_dir(Path(path), library_name, dest_path, flatten))
         for path, library_name in matches
@@ -172,15 +208,15 @@ async def collect_samples(
             result += "   (flatten: all files into one folder)\n"
         result += "\nFiles:\n"
         for i, ((path, library_name), place) in enumerate(zip(matches, plan.places), 1):
-            result += f"  {i}. {Path(path).name} ({library_name}){_mark(place)}\n"
-        return result + _what_next(plan, move)
+            result += f"  {i}. {Path(path).name} ({library_name}){_mark(Path(path), place)}\n"
+        return result + repeat_note + _what_next(plan, move)
 
     # Execute mode
     outcome = _transfer(jobs, move)
 
     action_past = "moved" if move else "copied"
     result = f"{action_past.capitalize()} {outcome.done}/{len(matches)} samples to {dest_path}\n"
-    result += _notes(outcome, dest_path)
+    result += _notes(outcome, dest_path) + repeat_note
     if outcome.errors:
         result += f"\n{len(outcome.errors)} errors:\n"
         for err in outcome.errors:
@@ -226,6 +262,7 @@ async def copy_samples(
             f"  - {m}" for m in missing
         )
 
+    file_info, repeat_note = _once(file_info)
     jobs = [_Job(src, dest_path) for src, _ in file_info]
 
     if not confirm:
@@ -234,12 +271,12 @@ async def copy_samples(
         result += f"   {dest_path}\n\n"
         result += "Files:\n"
         for i, ((src, lib_name), place) in enumerate(zip(file_info, plan.places), 1):
-            result += f"  {i}. {src.name} ({lib_name}){_mark(place)}\n"
+            result += f"  {i}. {src.name} ({lib_name}){_mark(src, place)}\n"
         if missing:
             result += f"\n{len(missing)} file(s) not found (will be skipped):\n"
             for m in missing:
                 result += f"  - {m}\n"
-        return result + _what_next(plan, move)
+        return result + repeat_note + _what_next(plan, move)
 
     # Execute mode
     outcome = _transfer(jobs, move)
@@ -248,7 +285,7 @@ async def copy_samples(
     result = f"{action_past.capitalize()} {outcome.done}/{len(file_info)} file(s) to {dest_path}\n"
     if missing:
         result += f"Skipped {len(missing)} missing file(s)\n"
-    result += _notes(outcome, dest_path)
+    result += _notes(outcome, dest_path) + repeat_note
     if outcome.errors:
         result += f"\n{len(outcome.errors)} error(s):\n"
         for err in outcome.errors:
@@ -309,6 +346,7 @@ async def collect_search_results(
 
     action = "MOVE" if move else "COPY"
 
+    selected, repeat_note = _once(selected)
     jobs = [_Job(Path(path), dest_path) for path, _ in selected]
 
     if not confirm:
@@ -317,17 +355,17 @@ async def collect_search_results(
         result += f"   {dest_path}\n\n"
         result += "Files:\n"
         for i, ((path, library_name), place) in enumerate(zip(selected, plan.places), 1):
-            result += f"  {i}. {Path(path).name} ({library_name}){_mark(place)}\n"
+            result += f"  {i}. {Path(path).name} ({library_name}){_mark(Path(path), place)}\n"
         if invalid:
             result += f"\nInvalid result numbers (skipped): {', '.join(str(n) for n in invalid)}\n"
-        return result + _what_next(plan, move)
+        return result + repeat_note + _what_next(plan, move)
 
     # Execute mode
     outcome = _transfer(jobs, move)
 
     action_past = "moved" if move else "copied"
     result = f"{action_past.capitalize()} {outcome.done}/{len(selected)} file(s) to {dest_path}\n"
-    result += _notes(outcome, dest_path)
+    result += _notes(outcome, dest_path) + repeat_note
     if outcome.errors:
         result += f"\n{len(outcome.errors)} error(s):\n"
         for err in outcome.errors:
@@ -706,6 +744,7 @@ async def sort_samples(
     matches = search_all_libraries(source_keyword, max_results)
     if not matches:
         return f"No samples found matching '{source_keyword}' across all libraries"
+    matches, repeat_note = _once(matches)
 
     if "Other" in cat_list:
         cat_list.remove("Other")
@@ -754,7 +793,7 @@ async def sort_samples(
         # Only a few names per category are listed above, so the files that will
         # not simply land are named here instead of on their own lines.
         result = result.rstrip("\n") + "\n" + _notes(plan, dest_path, preview=True)
-        return result + _what_next(plan, move)
+        return result + repeat_note + _what_next(plan, move)
 
     # Execute mode
     outcome = _transfer(jobs, move)
@@ -770,7 +809,7 @@ async def sort_samples(
     )
     for cat, count in summary.items():
         result += f"  {cat}/: {count} files\n"
-    result += _notes(outcome, dest_path)
+    result += _notes(outcome, dest_path) + repeat_note
     if outcome.errors:
         result += f"\n{len(outcome.errors)} errors:\n"
         for err in outcome.errors:

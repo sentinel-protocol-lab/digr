@@ -9,7 +9,7 @@ import os
 
 import pytest
 
-from digr.tools import _shared
+from digr.tools import _shared, organize
 from digr.tools._shared import same_folder, set_libraries
 from digr.tools.organize import (
     collect_samples,
@@ -200,3 +200,180 @@ async def test_a_file_that_has_gone_is_an_error_not_already_there(library):
 
     assert "already in this folder" not in reply
     assert "1 error(s)" in reply
+
+
+# ---------------------------------------------------------------------------
+# A name that is taken: the same file is left alone, a different one is kept too
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("move", [False, True])
+@pytest.mark.parametrize("tool", TOOLS)
+async def test_a_different_file_with_the_name_keeps_both_and_says_so(
+    tool, move, library, tmp_path
+):
+    kick = _write(library / "Pack" / "kick.wav", "MINE")
+    destination = tmp_path / "dest"
+    folder = destination / "Kicks" if tool == "sort_samples" else destination
+    _write(folder / "kick.wav", "OTHER")
+
+    preview = await _send(tool, [kick], destination, move, confirm=False)
+    assert _snapshot(folder) == {"kick.wav": "OTHER"}
+    reply = await _send(tool, [kick], destination, move, confirm=True)
+
+    assert _snapshot(folder) == {"kick.wav": "OTHER", "kick_1.wav": "MINE"}
+    assert kick.exists() is not move
+    assert "kick_1.wav" in preview and "a different file has that name" in preview
+    assert f"{'Moved' if move else 'Copied'} 1/1" in reply
+    assert "Saved under a new name, because a different file has that name (1):" in reply
+    assert "kick.wav -> kick_1.wav" in reply
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("move", [False, True])
+@pytest.mark.parametrize("tool", TOOLS)
+async def test_the_same_file_already_there_is_left_alone(tool, move, library, tmp_path):
+    kick = _write(library / "Pack" / "kick.wav", "SAME")
+    destination = tmp_path / "dest"
+    folder = destination / "Kicks" if tool == "sort_samples" else destination
+    _write(folder / "kick.wav", "SAME")
+
+    preview = await _send(tool, [kick], destination, move, confirm=False)
+    reply = await _send(tool, [kick], destination, move, confirm=True)
+
+    assert _snapshot(folder) == {"kick.wav": "SAME"}
+    assert kick.read_text() == "SAME"  # a move leaves it where it was
+    assert "same contents as kick.wav in that folder" in preview
+    assert "ACTION REQUIRED" not in preview
+    assert f"{'Moved' if move else 'Copied'} 0/1" in reply
+    assert "Left where they were (1):" in reply
+    assert "same contents as kick.wav in that folder" in reply
+
+
+@pytest.mark.asyncio
+async def test_running_the_same_copy_again_adds_nothing(library, tmp_path):
+    """The second run has to recognise its own kick_1.wav, not only kick.wav."""
+    kick = _write(library / "Pack" / "kick.wav", "MINE")
+    destination = tmp_path / "dest"
+    _write(destination / "kick.wav", "OTHER")
+
+    await copy_samples([str(kick)], str(destination), confirm=True)
+    reply = await copy_samples([str(kick)], str(destination), confirm=True)
+
+    assert _snapshot(destination) == {"kick.wav": "OTHER", "kick_1.wav": "MINE"}
+    assert "same contents as kick_1.wav in that folder" in reply
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("move", [False, True])
+@pytest.mark.parametrize("tool", TOOLS)
+async def test_the_preview_foresees_names_taken_within_the_batch(
+    tool, move, library, tmp_path
+):
+    """Nothing is in the way yet when the preview runs: the first kick.wav of
+    the batch is what takes the name from the second, and from its twin."""
+    files = [
+        _write(library / "A" / "kick.wav", "ONE"),
+        _write(library / "BB" / "kick.wav", "TWO"),
+        _write(library / "CCC" / "kick.wav", "ONE"),
+    ]
+    destination = tmp_path / "dest"
+    folder = destination / "Kicks" if tool == "sort_samples" else destination
+
+    preview = await _send(tool, files, destination, move, confirm=False)
+    assert not destination.exists()
+    reply = await _send(tool, files, destination, move, confirm=True)
+
+    assert _snapshot(folder) == {"kick.wav": "ONE", "kick_1.wav": "TWO"}
+    assert "2/3" in reply
+    for text in (preview, reply):
+        assert text.count("kick_1.wav") == 1
+        assert text.count("same contents as kick.wav in that folder") == 1
+
+
+@pytest.mark.parametrize("second", ["KICK.wav", "kićk.wav"])
+def test_names_most_disks_treat_as_one_clash_in_a_preview(second, tmp_path):
+    """Capitals, and an accent stored as one character or as two."""
+    first = {"KICK.wav": "kick.wav", "kićk.wav": "kićk.wav"}[second]
+    one = _write(tmp_path / "A" / first, "ONE")
+    two = _write(tmp_path / "B" / second, "TWO")
+
+    plan = organize._plan(
+        [organize._Job(f, tmp_path / "dest") for f in (one, two)]
+    )
+
+    assert plan.places[0].target.name == first
+    assert plan.places[1].target.stem.endswith("_1")
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_cannot_be_read_is_kept_beside_the_other(
+    library, tmp_path, monkeypatch
+):
+    """No way to tell if they match, and "the same" would leave one behind."""
+    _write(library / "Pack" / "kick.wav", "SAME")
+    _write(tmp_path / "dest" / "kick.wav", "SAME")
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("not allowed")
+
+    monkeypatch.setattr(_shared, "open", refuse, raising=False)
+    preview = await collect_samples("kick", str(tmp_path / "dest"), flatten=True)
+
+    assert "will be saved as kick_1.wav" in preview
+
+
+def test_files_of_the_same_length_are_compared_by_contents(tmp_path):
+    big = 3 * 1024 * 1024
+    one, two, twin = (tmp_path / n for n in ("one", "two", "twin"))
+    one.write_bytes(b"a" * big + b"x")
+    two.write_bytes(b"a" * big + b"y")
+    twin.write_bytes(b"a" * big + b"x")
+
+    assert _shared.same_contents(one, twin)
+    assert not _shared.same_contents(one, two)
+
+
+@pytest.mark.asyncio
+async def test_a_long_list_of_new_names_is_cut_but_counted(library, tmp_path):
+    names = [f"kick_{n:02d}x.wav" for n in range(14)]
+    for name in names:
+        _write(library / "Pack" / name, "MINE")
+        _write(tmp_path / "dest" / name, "OTHER")
+
+    reply = await collect_samples("kick", str(tmp_path / "dest"), flatten=True, confirm=True)
+
+    assert "because a different file has that name (14):" in reply
+    assert reply.count(" -> ") == organize.NAMES_SHOWN == 10
+    assert "... and 4 more" in reply
+
+
+@pytest.mark.asyncio
+async def test_the_sort_preview_names_files_beyond_the_ones_it_lists(library, tmp_path):
+    """It lists five per category, so a new name further down needs the note."""
+    for n in range(7):
+        _write(library / "Pack" / f"kick_{n}x.wav", "MINE")
+    _write(tmp_path / "dest" / "Kicks" / "kick_6x.wav", "OTHER")
+
+    preview = await sort_samples("kick", str(tmp_path / "dest"), categories="Kicks")
+
+    assert "Will be saved under a new name, because a different file has that name (1):" in preview
+    assert "Kicks/kick_6x.wav -> kick_6x_1.wav" in preview
+    assert "ACTION REQUIRED" in preview
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("move", [False, True])
+async def test_a_file_listed_twice_is_counted_once(move, library, tmp_path):
+    kick = str(_write(library / "Pack" / "kick.wav", "KICK"))
+    destination = str(tmp_path / "dest")
+
+    preview = await copy_samples([kick, kick], destination, move=move)
+    reply = await copy_samples([kick, kick], destination, move=move, confirm=True)
+
+    assert _snapshot(tmp_path / "dest") == {"kick.wav": "KICK"}
+    assert "1/1 file(s)" in reply
+    assert "error" not in reply
+    for text in (preview, reply):
+        assert "Listed more than once, counted once (1):\n  - kick.wav" in text

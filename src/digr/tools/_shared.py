@@ -7,6 +7,7 @@ import shutil
 import sys
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -749,34 +750,81 @@ def same_folder(first: Path, second: Path) -> bool:
     )
 
 
+def same_contents(first: Path, second: Path) -> bool:
+    """True when both files hold exactly the same bytes.
+
+    Anything that cannot be read counts as different: that keeps both files,
+    where a wrong "same" would leave one behind.
+    """
+    try:
+        if not (os.path.isfile(first) and os.path.isfile(second)):
+            return False
+        if os.path.getsize(first) != os.path.getsize(second):
+            return False
+        with open(first, "rb") as one, open(second, "rb") as two:
+            while True:
+                chunk = one.read(1024 * 1024)
+                if chunk != two.read(1024 * 1024):
+                    return False
+                if not chunk:
+                    return True
+    except OSError:
+        return False
+
+
 @dataclass(frozen=True)
 class Place:
     """Where one file would land, or why it is left alone.
 
     ``target`` is the path to write, or None when the file stays where it is.
-    ``existing`` is then the file that is already there.
+    ``existing`` is then the file that is already there: the file itself when
+    it is in the folder already, otherwise one with the same contents.
     """
 
     target: Path | None
     existing: Path | None = None
 
 
-def choose_place(src: Path, dest_dir: Path) -> Place:
-    """Decide where ``src`` lands in ``dest_dir``, without touching anything.
+def _name_key(path: Path) -> str:
+    """Equal for two names that most disks treat as one."""
+    return unicodedata.normalize("NFC", str(path)).casefold()
+
+
+def choose_place(
+    src: Path, dest_dir: Path, promised: dict[str, Path] | None = None
+) -> Place:
+    """Decide where ``src`` lands in ``dest_dir``, without touching the disk.
 
     The preview and the real run both ask this, so they follow the same rules.
+    A name that is taken by a different file gets a number added; a file whose
+    exact contents are already there is left alone.
+
+    A preview passes ``promised``, one dict for the whole batch. It remembers
+    which names earlier files will have taken by then, and is added to here.
     """
     # A file that has gone is not "already there": let the copy report it.
     if os.path.lexists(src) and same_folder(src.parent, dest_dir):
         return Place(None, existing=src)
 
     dest = dest_dir / src.name
-    # lexists, not exists: a copy onto a broken shortcut would be written
-    # wherever the shortcut points, outside this folder.
     i = 1
-    while os.path.lexists(dest):
+    while True:
+        # lexists, not exists: a copy onto a broken shortcut would be written
+        # wherever the shortcut points, outside this folder.
+        if os.path.lexists(dest):
+            holder = dest
+        else:
+            holder = (promised or {}).get(_name_key(dest))
+        if holder is None:
+            break
+        # Compared with each numbered name too, so running the same copy again
+        # does not add another one every time.
+        if same_contents(src, holder):
+            return Place(None, existing=dest)
         dest = dest_dir / f"{src.stem}_{i}{src.suffix}"
         i += 1
+    if promised is not None:
+        promised[_name_key(dest)] = src
     return Place(dest)
 
 
