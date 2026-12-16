@@ -1028,8 +1028,13 @@ def _copy_whole(src: Path, target: Path) -> None:
         except FileExistsError:
             partial = target.with_name(f"{name}-{i}")
             i += 1
+    before = file_state(src)
     try:
         shutil.copyfile(src, partial)
+        # Saved again meanwhile, the copy is an older version or a mix of two,
+        # and a move would go on to delete the only good one.
+        if file_state(src) != before:
+            raise OSError("it changed while it was being copied, so it was left as it was")
         # On macOS and Linux a rename replaces whatever has the name.
         if os.path.lexists(target):
             raise FileExistsError(f"{target.name} appeared in that folder during the copy")

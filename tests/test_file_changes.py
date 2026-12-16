@@ -203,6 +203,28 @@ def test_a_name_taken_during_the_copy_is_not_replaced(
     assert (library / "snare.wav").read_text() == "SNARE"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("move", [False, True])
+async def test_a_file_saved_again_during_its_copy_is_left_as_it_is(
+    move, library, tmp_path, two_drives, monkeypatch
+):
+    real = shutil.copyfile
+
+    def slow(src, dest, **options):
+        real(src, dest, **options)
+        (library / "snare.wav").write_text("NEW VERSION")
+
+    monkeypatch.setattr(shutil, "copyfile", slow)
+    reply = await preview_first(
+        copy_samples, [str(library / "snare.wav")], str(tmp_path / "dest"), move=move
+    )
+
+    assert "0/1" in reply
+    assert "snare.wav: it changed while it was being copied" in reply
+    assert (library / "snare.wav").read_text() == "NEW VERSION"
+    assert _snapshot(tmp_path / "dest") == {}
+
+
 def test_a_move_to_another_drive_keeps_the_date_and_removes_the_original(
     library, tmp_path, two_drives
 ):

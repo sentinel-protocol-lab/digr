@@ -122,6 +122,23 @@ async def test_a_sort_that_moves_names_each_folder_once(library, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_the_notes_in_a_sort_preview_are_beside_the_right_files(library, tmp_path):
+    """Putting each folder's files together changes their order, and the notes
+    have to move with them."""
+    for kit in ("808 Kit", "909 Kit"):
+        _write(library / kit / "snare.wav", f"{kit} snare")
+    _write(tmp_path / "dest" / "Kicks" / "kick.wav", "909")
+    _write(tmp_path / "dest" / "Snares" / "snare.wav", "909 Kit snare")
+
+    sources = _sources(await sort_samples("kit", str(tmp_path / "dest"), move=True))
+
+    for kit, note in (("808 Kit", "will be saved as"), ("909 Kit", "will be left alone")):
+        kick, snare = sorted(sources[str(library / kit) + os.sep])
+        assert "kick.wav" in kick and note in kick
+        assert "snare.wav" in snare and note in snare
+
+
+@pytest.mark.asyncio
 async def test_a_number_from_a_collect_move_preview_gets_the_file_beside_it(
     library, tmp_path, monkeypatch
 ):
