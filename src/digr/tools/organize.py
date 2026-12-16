@@ -540,6 +540,9 @@ async def collect_search_results(
     action = "MOVE" if move else "COPY"
 
     selected, repeat_note = _once(selected)
+    if invalid:
+        numbers = ", ".join(str(n) for n in invalid)
+        repeat_note = f"\nInvalid result numbers (skipped): {numbers}\n" + repeat_note
     # The list can be older than the folder it describes.
     gone = [f"{number}. {Path(p).name}" for p, _, number in selected if not os.path.isfile(p)]
     selected = [entry for entry in selected if os.path.isfile(entry[0])]
@@ -557,8 +560,6 @@ async def collect_search_results(
                 name = f"{Path(path).name} ({library_name})"
                 result += f"  {number}. {name}{_mark(Path(path), place)}\n"
         result += _name_list("No longer there, so they will be skipped", gone)
-        if invalid:
-            result += f"\nInvalid result numbers (skipped): {', '.join(str(n) for n in invalid)}\n"
         return result + repeat_note + _what_next(plan, move)
 
     # Execute mode
@@ -788,7 +789,7 @@ async def rename_with_metadata(
             result += repeat_note + "\n"
         if not changes:
             return result + "Nothing to rename."
-        result += _approval_lines("rename", changes).lstrip("\n") + f"these {len(plan)} files."
+        result += _approval_lines("rename", changes).lstrip("\n") + f"these {len(changes)} files."
         result += "\nThis will modify filenames permanently."
         return result
 
@@ -824,7 +825,7 @@ async def rename_with_metadata(
     # Recorded for EVERY rename, prefix-only included. The free path is just as
     # irreversible as the detected one -- a typo in a prefix applied to 500
     # files needs undo exactly as much as a wrong BPM does.
-    record_batch(performed)
+    saved = record_batch(performed)
 
     result = f"Renamed {renamed}/{len(plan)} files\n"
     if not_renamed:
@@ -836,7 +837,12 @@ async def rename_with_metadata(
         for err in errors:
             result += f"  - {err}\n"
     result += repeat_note
-    if renamed:
+    if renamed and not saved:
+        result += (
+            "\nWARNING: The rename history could not be saved, so undo_rename cannot reverse "
+            "this and may offer an earlier rename instead. The preview shows the old names.\n"
+        )
+    elif renamed:
         result += "\nTo reverse this, call undo_rename().\n"
     else:
         # undo_rename would offer the batch before this one.

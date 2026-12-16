@@ -12,10 +12,16 @@ from pathlib import Path
 
 import pytest
 
-from digr.tools import organize
+from digr.tools import _rename_log, organize
 from digr.tools._shared import copy_or_move, set_libraries
-from digr.tools.organize import copy_samples, rename_with_metadata, undo_rename
-from tests.conftest import preview_code, preview_first
+from digr.tools.organize import (
+    collect_search_results,
+    copy_samples,
+    rename_with_metadata,
+    undo_rename,
+)
+from digr.tools.search import search_samples
+from tests.conftest import preview_code, preview_first, search_code
 
 
 def _write(path, text):
@@ -410,3 +416,53 @@ async def test_a_destination_shortcut_pointed_elsewhere_needs_a_new_preview(
 
     assert reply.startswith("NOT DONE: nothing was moved")
     assert not list((tmp_path / "two").iterdir())
+
+
+# ---------------------------------------------------------------------------
+# The reply leaves nothing out
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_rename_that_cannot_be_undone_says_so(pair, monkeypatch):
+    def refuse(batches):
+        raise PermissionError("read-only")
+
+    await preview_first(rename_with_metadata, str(pair[0]), prefix="one")
+    monkeypatch.setattr(_rename_log, "_write_batches", refuse)
+    reply = await preview_first(rename_with_metadata, str(pair[1]), prefix="two")
+
+    assert "Renamed 1/1" in reply
+    assert "undo_rename cannot reverse this" in reply
+    assert "To reverse this" not in reply
+
+
+@pytest.mark.asyncio
+async def test_a_rename_that_can_be_undone_points_to_undo(pair):
+    reply = await preview_first(rename_with_metadata, str(pair[0]), prefix="new")
+
+    assert "To reverse this, call undo_rename()." in reply
+    assert "cannot reverse" not in reply
+
+
+@pytest.mark.asyncio
+async def test_the_rename_preview_counts_only_what_it_would_rename(pair):
+    paths = [*map(str, pair), str(pair[0].with_name("gone.wav"))]
+
+    preview = await rename_with_metadata(paths, prefix="new")
+
+    assert "Renaming 2 file(s)" in preview
+    assert "to rename these 2 files." in preview
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("move", [False, True])
+async def test_the_reply_names_numbers_that_were_not_in_the_list(move, pair, tmp_path):
+    """A copy can run without a preview, so the reply may be all there is."""
+    code = search_code(await search_samples("pack"))
+    reply = await preview_first(
+        collect_search_results, "1,7,9", str(tmp_path / "dest"), move=move, search_code=code
+    )
+
+    assert "1/1 file(s)" in reply
+    assert "Invalid result numbers (skipped): 7, 9" in reply

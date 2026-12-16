@@ -79,17 +79,18 @@ def _write_batches(batches: list[dict]) -> None:
     path.write_text(content, encoding="utf-8")
 
 
-def record_batch(renames: list[tuple[Path, Path]]) -> None:
+def record_batch(renames: list[tuple[Path, Path]]) -> bool:
     """Append one batch: every ``(old, new)`` pair that actually got renamed.
 
     Called after the renames land, with only the ones that succeeded, so the
     log never claims a rename that did not happen. Failures here are swallowed:
     a config dir that cannot be written is a reason to lose the undo record,
     never a reason to fail a rename the user already confirmed and that has
-    already happened on disk.
+    already happened on disk. Returns whether the batch was saved, so the
+    reply never promises an undo that would reverse some earlier batch.
     """
     if not renames:
-        return
+        return True
 
     batch = {
         "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
@@ -98,7 +99,8 @@ def record_batch(renames: list[tuple[Path, Path]]) -> None:
     try:
         _write_batches(read_batches() + [batch])
     except OSError:
-        pass
+        return False
+    return True
 
 
 def last_batch() -> dict | None:
