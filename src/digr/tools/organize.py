@@ -335,20 +335,35 @@ async def copy_samples(
     # Validate all paths and identify their libraries
     file_info: list[tuple[Path, str]] = []
     missing: list[str] = []
+    folders: list[str] = []
     for filepath in paths:
         src = Path(filepath)
         if not src.exists():
             missing.append(filepath)
             continue
+        if src.is_dir():
+            folders.append(str(src))
+            continue
         library_name = identify_library(src)
         file_info.append((src, library_name))
 
-    if not file_info and missing:
-        return "ERROR: None of the provided files exist:\n" + "\n".join(
-            f"  - {m}" for m in missing
+    folder_note = _name_list("Folders, not files, so left alone", folders)
+    if folders:
+        folder_note += (
+            "List what is in a folder with list_all_samples_in_folder, then choose files "
+            "from that list.\n"
         )
+    if not file_info and missing:
+        return (
+            "ERROR: None of the provided files exist:\n"
+            + "\n".join(f"  - {m}" for m in missing)
+            + ("\n" + folder_note if folders else "")
+        )
+    if not file_info:
+        return f"ERROR: Nothing was copied or moved.\n{folder_note}"
 
     file_info, repeat_note = _once(file_info)
+    repeat_note += folder_note
     jobs = [_Job(src, dest_path) for src, _ in file_info]
 
     plan, stop = _approve(jobs, move, confirm, preview_code)
@@ -565,6 +580,9 @@ async def rename_with_metadata(
         src = Path(filepath).absolute()
         if not src.exists():
             plan.append((src, src, "FILE NOT FOUND"))
+            continue
+        if src.is_dir():
+            plan.append((src, src, "A FOLDER, NOT A FILE"))
             continue
 
         try:

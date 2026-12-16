@@ -958,8 +958,11 @@ def copy_or_move(
     """Copy or move a file into a folder and return where it is now.
 
     Pass ``place`` when ``choose_place`` has already been asked. A file that is
-    to be left alone is not touched.
+    to be left alone is not touched. A folder is refused: everything inside
+    would go with it, and no preview lists that.
     """
+    if os.path.isdir(src):
+        raise IsADirectoryError("this is a folder, not a file, so it was left alone")
     if place is None:
         place = choose_place(src, dest_dir)
     if place.target is None:
