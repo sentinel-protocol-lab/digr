@@ -731,23 +731,73 @@ def stays_inside(subfolder: str) -> bool:
     return ":" not in subfolder and ".." not in parts and not subfolder.startswith(("/", "\\"))
 
 
-def copy_or_move(src: Path, dest_dir: Path, move: bool = False) -> Path:
-    """Copy or move a file to a destination directory, handling name collisions."""
-    dest_dir.mkdir(parents=True, exist_ok=True)
+def same_folder(first: Path, second: Path) -> bool:
+    """True when two paths are one folder on the disk, however each was typed.
+
+    Asking the disk sees through a shortcut, and through capitals and accents
+    wherever the disk itself ignores them. Comparing the text would not.
+    """
+    try:
+        one, two = os.stat(first), os.stat(second)
+    except OSError:
+        return False
+    if one.st_ino and two.st_ino:
+        return os.path.samestat(one, two)
+    # Some disks have no file numbers, which would make every folder look alike.
+    return os.path.normcase(os.path.realpath(first)) == os.path.normcase(
+        os.path.realpath(second)
+    )
+
+
+@dataclass(frozen=True)
+class Place:
+    """Where one file would land, or why it is left alone.
+
+    ``target`` is the path to write, or None when the file stays where it is.
+    ``existing`` is then the file that is already there.
+    """
+
+    target: Path | None
+    existing: Path | None = None
+
+
+def choose_place(src: Path, dest_dir: Path) -> Place:
+    """Decide where ``src`` lands in ``dest_dir``, without touching anything.
+
+    The preview and the real run both ask this, so they follow the same rules.
+    """
+    # A file that has gone is not "already there": let the copy report it.
+    if os.path.lexists(src) and same_folder(src.parent, dest_dir):
+        return Place(None, existing=src)
+
     dest = dest_dir / src.name
     # lexists, not exists: a copy onto a broken shortcut would be written
     # wherever the shortcut points, outside this folder.
-    if os.path.lexists(dest):
-        stem, suffix = dest.stem, dest.suffix
-        i = 1
-        while os.path.lexists(dest):
-            dest = dest_dir / f"{stem}_{i}{suffix}"
-            i += 1
+    i = 1
+    while os.path.lexists(dest):
+        dest = dest_dir / f"{src.stem}_{i}{src.suffix}"
+        i += 1
+    return Place(dest)
+
+
+def copy_or_move(
+    src: Path, dest_dir: Path, move: bool = False, place: Place | None = None
+) -> Path:
+    """Copy or move a file into a folder and return where it is now.
+
+    Pass ``place`` when ``choose_place`` has already been asked. A file that is
+    to be left alone is not touched.
+    """
+    if place is None:
+        place = choose_place(src, dest_dir)
+    if place.target is None:
+        return place.existing
+    dest_dir.mkdir(parents=True, exist_ok=True)
     if move:
-        shutil.move(str(src), str(dest))
+        shutil.move(str(src), str(place.target))
     else:
-        shutil.copy2(str(src), str(dest))
-    return dest
+        shutil.copy2(str(src), str(place.target))
+    return place.target
 
 
 def parse_result_numbers(result_numbers: str) -> list[int]:

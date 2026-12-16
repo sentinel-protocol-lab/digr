@@ -1,0 +1,202 @@
+"""Where a copied or moved file lands, and what the preview and reply say about it.
+
+The four tools share one rule for choosing a place, so most checks run on all
+of them, as a copy and as a move. Every file holds its own text, so a file that
+was replaced or mixed up with another is caught by reading it back.
+"""
+
+import os
+
+import pytest
+
+from digr.tools import _shared
+from digr.tools._shared import same_folder, set_libraries
+from digr.tools.organize import (
+    collect_samples,
+    collect_search_results,
+    copy_samples,
+    sort_samples,
+)
+from digr.tools.search import search_samples
+
+TOOLS = ["collect_samples", "copy_samples", "collect_search_results", "sort_samples"]
+
+
+def _write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def _snapshot(folder):
+    """Every file under ``folder`` with its contents."""
+    return {
+        p.relative_to(folder).as_posix(): p.read_text()
+        for p in folder.rglob("*")
+        if p.is_file()
+    }
+
+
+@pytest.fixture
+def library(tmp_path):
+    """A library in its own folder, beside an empty place to copy to."""
+    folder = tmp_path / "library"
+    folder.mkdir()
+    set_libraries({"Test Library": folder})
+    return folder
+
+
+async def _send(tool, files, destination, move, confirm):
+    """Send ``files``, which must be everything a search for "kick" finds, to
+    ``destination`` with one of the four tools. sort_samples files them under
+    Kicks, inside the destination."""
+    destination = str(destination)
+    if tool == "collect_samples":
+        return await collect_samples(
+            "kick", destination, move=move, flatten=True, confirm=confirm
+        )
+    if tool == "copy_samples":
+        return await copy_samples(
+            [str(f) for f in files], destination, move=move, confirm=confirm
+        )
+    if tool == "collect_search_results":
+        await search_samples("kick")
+        numbers = f"1-{len(files)}"
+        return await collect_search_results(numbers, destination, move=move, confirm=confirm)
+    return await sort_samples(
+        "kick", destination, categories="Kicks", move=move, confirm=confirm
+    )
+
+
+# ---------------------------------------------------------------------------
+# A file that is already in the folder is left alone
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("move", [False, True])
+@pytest.mark.parametrize("tool", TOOLS)
+async def test_a_file_already_in_the_folder_is_left_alone(tool, move, library):
+    kick = _write(library / "Kicks" / "kick.wav", "KICK")
+    destination = library if tool == "sort_samples" else kick.parent
+    before = _snapshot(library)
+
+    preview = await _send(tool, [kick], destination, move, confirm=False)
+    reply = await _send(tool, [kick], destination, move, confirm=True)
+
+    assert _snapshot(library) == before
+    assert "already in this folder" in preview
+    assert f"Nothing to {'move' if move else 'copy'}" in preview
+    assert "ACTION REQUIRED" not in preview
+    assert f"{'Moved' if move else 'Copied'} 0/1" in reply
+    assert "kick.wav: already in this folder" in reply
+
+
+@pytest.mark.asyncio
+async def test_only_the_files_already_there_are_left_alone(library):
+    here = _write(library / "Kicks" / "kick_a.wav", "A")
+    elsewhere = _write(library / "New" / "kick_b.wav", "B")
+
+    preview = await copy_samples([str(here), str(elsewhere)], str(here.parent), move=True)
+    reply = await copy_samples(
+        [str(here), str(elsewhere)], str(here.parent), move=True, confirm=True
+    )
+
+    lines = preview.splitlines()
+    assert "  1. kick_a.wav (Test Library) -> will be left alone (already in this folder)" in lines
+    assert "  2. kick_b.wav (Test Library)" in lines
+    assert "ACTION REQUIRED" in preview
+    assert "Moved 1/2" in reply
+    assert _snapshot(library) == {"Kicks/kick_a.wav": "A", "Kicks/kick_b.wav": "B"}
+
+
+@pytest.mark.asyncio
+async def test_sorting_twice_with_move_changes_nothing_the_second_time(library, tmp_path):
+    _write(library / "Pack" / "kick.wav", "KICK")
+    _write(library / "Pack" / "snare.wav", "SNARE")
+    sorted_into = library / "Sorted"
+
+    await sort_samples("pack", str(sorted_into), move=True, confirm=True)
+    once = _snapshot(library)
+    assert once == {"Sorted/Kicks/kick.wav": "KICK", "Sorted/Snares/snare.wav": "SNARE"}
+
+    # The files now sit under "Sorted", so that is what finds them again.
+    reply = await sort_samples("sorted", str(sorted_into), move=True, confirm=True)
+
+    assert _snapshot(library) == once
+    assert "Moved 0/2" in reply
+    assert "Kicks/kick.wav: already in this folder" in reply
+    assert "Snares/snare.wav: already in this folder" in reply
+
+
+@pytest.mark.asyncio
+async def test_collecting_into_the_library_itself_leaves_every_file_alone(library):
+    """Without flatten each file keeps its subfolder, which here is its own."""
+    _write(library / "Pack A" / "kick_a.wav", "A")
+    _write(library / "Pack B" / "kick_b.wav", "B")
+    before = _snapshot(library)
+
+    reply = await collect_samples("kick", str(library), move=True, confirm=True)
+
+    assert _snapshot(library) == before
+    assert "Moved 0/2" in reply
+    assert "Pack A/kick_a.wav: already in this folder" in reply
+
+
+@pytest.mark.asyncio
+async def test_a_shortcut_to_the_folder_counts_as_the_folder(library, tmp_path):
+    kick = _write(library / "Kicks" / "kick.wav", "KICK")
+    shortcut = tmp_path / "shortcut"
+    try:
+        shortcut.symlink_to(kick.parent, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("this system does not allow creating shortcuts here")
+
+    reply = await copy_samples([str(kick)], str(shortcut), move=True, confirm=True)
+
+    assert "Moved 0/1" in reply
+    assert _snapshot(library) == {"Kicks/kick.wav": "KICK"}
+
+
+@pytest.mark.asyncio
+async def test_the_folder_typed_in_other_capitals_counts_as_the_folder(library):
+    kick = _write(library / "Kicks" / "kick.wav", "KICK")
+    shouted = library / "KICKS"
+    if not shouted.exists():
+        pytest.skip("this disk tells capitals apart, so that is another folder")
+
+    reply = await copy_samples([str(kick)], str(shouted), move=True, confirm=True)
+
+    assert "Moved 0/1" in reply
+    assert _snapshot(library) == {"Kicks/kick.wav": "KICK"}
+
+
+def test_folders_on_a_disk_without_file_numbers_are_told_apart(tmp_path, monkeypatch):
+    """Some disks report 0 for every file number. Comparing those alone would
+    call every folder the same, and then nothing would ever be copied."""
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    real_stat = os.stat
+
+    def numberless(path, *args, **kwargs):
+        info = list(real_stat(path, *args, **kwargs))
+        info[1] = 0
+        return os.stat_result(info)
+
+    monkeypatch.setattr(_shared.os, "stat", numberless)
+
+    assert same_folder(one, one / ".." / "one")
+    assert not same_folder(one, two)
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_has_gone_is_an_error_not_already_there(library):
+    kick = _write(library / "Kicks" / "kick.wav", "KICK")
+    await search_samples("kick")
+    kick.unlink()
+
+    reply = await collect_search_results("1", str(kick.parent), confirm=True)
+
+    assert "already in this folder" not in reply
+    assert "1 error(s)" in reply

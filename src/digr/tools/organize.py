@@ -2,8 +2,9 @@
 
 import os
 import unicodedata
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Union
+from typing import NamedTuple, Union
 
 from ._query import (
     SOURCE_DETECTED,
@@ -16,8 +17,10 @@ from ._query import (
 )
 from ._rename_log import MAX_BATCHES, last_batch, record_batch, replace_last_batch
 from ._shared import (
+    Place,
     audio_warming_message,
     check_destination,
+    choose_place,
     copy_or_move,
     get_last_search_results,
     get_libraries,
@@ -28,6 +31,110 @@ from ._shared import (
     search_all_libraries,
     stays_inside,
 )
+
+
+# The most file names written out in one list at the end of a message. The
+# list's heading always gives the full number.
+NAMES_SHOWN = 10
+
+
+class _Job(NamedTuple):
+    """One file and the folder it is headed for."""
+
+    src: Path
+    dest_dir: Path
+
+
+@dataclass
+class _Outcome:
+    """What happened to a batch of files, or in a preview what would happen."""
+
+    jobs: list[_Job]
+    places: list[Place | None] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    @property
+    def done(self) -> int:
+        return sum(1 for place in self.places if place and place.target)
+
+
+def _plan(jobs: list[_Job]) -> _Outcome:
+    """What would happen to each file. Touches nothing."""
+    return _Outcome(jobs, [choose_place(job.src, job.dest_dir) for job in jobs])
+
+
+def _transfer(jobs: list[_Job], move: bool) -> _Outcome:
+    """Copy or move each file, recording what really happened to it.
+
+    Each place is chosen just before its file is written, not taken from a
+    plan, so the reply is right even if the folder changed since the preview.
+    """
+    outcome = _Outcome(jobs)
+    for job in jobs:
+        try:
+            place = choose_place(job.src, job.dest_dir)
+            copy_or_move(job.src, job.dest_dir, move=move, place=place)
+            outcome.places.append(place)
+        except Exception as e:
+            outcome.places.append(None)
+            outcome.errors.append(f"{job.src.name}: {e}")
+    return outcome
+
+
+def _mark(place: Place) -> str:
+    """What a preview adds to a file's own line when it will not simply land."""
+    if place.target is None:
+        return " -> will be left alone (already in this folder)"
+    return ""
+
+
+def _name_list(heading: str, lines: list[str]) -> str:
+    """A headed list with its full count, cut off after a few names."""
+    if not lines:
+        return ""
+    text = f"\n{heading} ({len(lines)}):\n"
+    for line in lines[:NAMES_SHOWN]:
+        text += f"  - {line}\n"
+    if len(lines) > NAMES_SHOWN:
+        text += f"  ... and {len(lines) - NAMES_SHOWN} more\n"
+    return text
+
+
+def _notes(outcome: _Outcome, dest_path: Path, preview: bool = False) -> str:
+    """Name the files that did not simply land under their own name."""
+    left_alone = []
+    for job, place in zip(outcome.jobs, outcome.places):
+        if place is None:
+            continue
+        # The folder is part of the name when the files go to several.
+        name = (job.dest_dir.relative_to(dest_path) / job.src.name).as_posix()
+        if place.target is None:
+            left_alone.append(f"{name}: already in this folder")
+    return _name_list(
+        "Will be left where they are" if preview else "Left where they were", left_alone
+    )
+
+
+def _what_next(plan: _Outcome, move: bool) -> str:
+    """How a preview ends: ask for the go-ahead, or say there is nothing to do."""
+    verb = "move" if move else "copy"
+    if not plan.done:
+        return f"\nNothing to {verb}: the files are already there."
+    text = f"\nACTION REQUIRED: Call again with confirm=true to execute this {verb}."
+    if move:
+        text += "\nWARNING: This will PERMANENTLY MOVE files -- originals will be deleted!"
+    return text
+
+
+def _collect_dir(src: Path, library_name: str, dest_path: Path, flatten: bool) -> Path:
+    """The folder a collected file goes to: its own subfolder unless flattened."""
+    library = get_libraries().get(library_name)
+    if flatten or library is None:
+        return dest_path
+    try:
+        return dest_path / src.parent.relative_to(library)
+    except ValueError:
+        return dest_path
 
 
 async def collect_samples(
@@ -52,51 +159,31 @@ async def collect_samples(
         return f"No samples found matching '{keyword}' across all libraries"
 
     action = "MOVE" if move else "COPY"
+    jobs = [
+        _Job(Path(path), _collect_dir(Path(path), library_name, dest_path, flatten))
+        for path, library_name in matches
+    ]
 
     if not confirm:
+        plan = _plan(jobs)
         result = f"PREVIEW -- {action} {len(matches)} samples to:\n"
         result += f"   {dest_path}\n"
         if flatten:
             result += "   (flatten: all files into one folder)\n"
         result += "\nFiles:\n"
-        for i, (path, library_name) in enumerate(matches, 1):
-            result += f"  {i}. {Path(path).name} ({library_name})\n"
-        result += f"\nACTION REQUIRED: Call again with confirm=true to execute this {action.lower()}."
-        if move:
-            result += "\nWARNING: This will PERMANENTLY MOVE files -- originals will be deleted!"
-        return result
+        for i, ((path, library_name), place) in enumerate(zip(matches, plan.places), 1):
+            result += f"  {i}. {Path(path).name} ({library_name}){_mark(place)}\n"
+        return result + _what_next(plan, move)
 
     # Execute mode
-    libraries = get_libraries()
-    copied = 0
-    errors = []
-    for path, library_name in matches:
-        src = Path(path)
-        if flatten:
-            target_dir = dest_path
-        else:
-            for lib_name, lib_path in libraries.items():
-                if lib_name == library_name:
-                    try:
-                        rel = src.parent.relative_to(lib_path)
-                        target_dir = dest_path / rel
-                    except ValueError:
-                        target_dir = dest_path
-                    break
-            else:
-                target_dir = dest_path
-
-        try:
-            copy_or_move(src, target_dir, move=move)
-            copied += 1
-        except Exception as e:
-            errors.append(f"{src.name}: {e}")
+    outcome = _transfer(jobs, move)
 
     action_past = "moved" if move else "copied"
-    result = f"{action_past.capitalize()} {copied}/{len(matches)} samples to {dest_path}\n"
-    if errors:
-        result += f"\n{len(errors)} errors:\n"
-        for err in errors:
+    result = f"{action_past.capitalize()} {outcome.done}/{len(matches)} samples to {dest_path}\n"
+    result += _notes(outcome, dest_path)
+    if outcome.errors:
+        result += f"\n{len(outcome.errors)} errors:\n"
+        for err in outcome.errors:
             result += f"  - {err}\n"
     return result
 
@@ -139,38 +226,32 @@ async def copy_samples(
             f"  - {m}" for m in missing
         )
 
+    jobs = [_Job(src, dest_path) for src, _ in file_info]
+
     if not confirm:
+        plan = _plan(jobs)
         result = f"PREVIEW -- {action} {len(file_info)} file(s) to:\n"
         result += f"   {dest_path}\n\n"
         result += "Files:\n"
-        for i, (src, lib_name) in enumerate(file_info, 1):
-            result += f"  {i}. {src.name} ({lib_name})\n"
+        for i, ((src, lib_name), place) in enumerate(zip(file_info, plan.places), 1):
+            result += f"  {i}. {src.name} ({lib_name}){_mark(place)}\n"
         if missing:
             result += f"\n{len(missing)} file(s) not found (will be skipped):\n"
             for m in missing:
                 result += f"  - {m}\n"
-        result += f"\nACTION REQUIRED: Call again with confirm=true to execute this {action.lower()}."
-        if move:
-            result += "\nWARNING: This will PERMANENTLY MOVE files -- originals will be deleted!"
-        return result
+        return result + _what_next(plan, move)
 
     # Execute mode
-    done = 0
-    errors = []
-    for src, library_name in file_info:
-        try:
-            copy_or_move(src, dest_path, move=move)
-            done += 1
-        except Exception as e:
-            errors.append(f"{src.name}: {e}")
+    outcome = _transfer(jobs, move)
 
     action_past = "moved" if move else "copied"
-    result = f"{action_past.capitalize()} {done}/{len(file_info)} file(s) to {dest_path}\n"
+    result = f"{action_past.capitalize()} {outcome.done}/{len(file_info)} file(s) to {dest_path}\n"
     if missing:
         result += f"Skipped {len(missing)} missing file(s)\n"
-    if errors:
-        result += f"\n{len(errors)} error(s):\n"
-        for err in errors:
+    result += _notes(outcome, dest_path)
+    if outcome.errors:
+        result += f"\n{len(outcome.errors)} error(s):\n"
+        for err in outcome.errors:
             result += f"  - {err}\n"
     return result
 
@@ -228,35 +309,28 @@ async def collect_search_results(
 
     action = "MOVE" if move else "COPY"
 
+    jobs = [_Job(Path(path), dest_path) for path, _ in selected]
+
     if not confirm:
+        plan = _plan(jobs)
         result = f"PREVIEW -- {action} {len(selected)} file(s) to:\n"
         result += f"   {dest_path}\n\n"
         result += "Files:\n"
-        for i, (path, library_name) in enumerate(selected, 1):
-            result += f"  {i}. {Path(path).name} ({library_name})\n"
+        for i, ((path, library_name), place) in enumerate(zip(selected, plan.places), 1):
+            result += f"  {i}. {Path(path).name} ({library_name}){_mark(place)}\n"
         if invalid:
             result += f"\nInvalid result numbers (skipped): {', '.join(str(n) for n in invalid)}\n"
-        result += f"\nACTION REQUIRED: Call again with confirm=true to execute this {action.lower()}."
-        if move:
-            result += "\nWARNING: This will PERMANENTLY MOVE files -- originals will be deleted!"
-        return result
+        return result + _what_next(plan, move)
 
     # Execute mode
-    done = 0
-    errors = []
-    for path, library_name in selected:
-        src = Path(path)
-        try:
-            copy_or_move(src, dest_path, move=move)
-            done += 1
-        except Exception as e:
-            errors.append(f"{src.name}: {e}")
+    outcome = _transfer(jobs, move)
 
     action_past = "moved" if move else "copied"
-    result = f"{action_past.capitalize()} {done}/{len(selected)} file(s) to {dest_path}\n"
-    if errors:
-        result += f"\n{len(errors)} error(s):\n"
-        for err in errors:
+    result = f"{action_past.capitalize()} {outcome.done}/{len(selected)} file(s) to {dest_path}\n"
+    result += _notes(outcome, dest_path)
+    if outcome.errors:
+        result += f"\n{len(outcome.errors)} error(s):\n"
+        for err in outcome.errors:
             result += f"  - {err}\n"
     return result
 
@@ -654,9 +728,14 @@ async def sort_samples(
                 break
         sorted_files[matched_cat].append((path, library_name))
 
-    action = "MOVE" if move else "COPY"
+    jobs = [
+        _Job(Path(path), dest_path / cat)
+        for cat, files in sorted_files.items()
+        for path, _ in files
+    ]
 
     if not confirm:
+        plan = _plan(jobs)
         result = f"PREVIEW -- Sort {len(matches)} samples into {dest_path}:\n\n"
         for cat, files in sorted_files.items():
             if not files:
@@ -672,35 +751,28 @@ async def sort_samples(
         if empty_cats:
             result += f"(Empty categories skipped: {', '.join(empty_cats)})\n\n"
 
-        result += f"ACTION REQUIRED: Call again with confirm=true to execute this {action.lower()}."
-        if move:
-            result += "\nWARNING: This will PERMANENTLY MOVE files -- originals will be deleted!"
-        return result
+        # Only a few names per category are listed above, so the files that will
+        # not simply land are named here instead of on their own lines.
+        result = result.rstrip("\n") + "\n" + _notes(plan, dest_path, preview=True)
+        return result + _what_next(plan, move)
 
     # Execute mode
-    total_done = 0
-    errors = []
-    summary: dict[str, int] = {}
-    for cat, files in sorted_files.items():
-        if not files:
-            continue
-        cat_dir = dest_path / cat
-        done = 0
-        for path, library_name in files:
-            try:
-                copy_or_move(Path(path), cat_dir, move=move)
-                done += 1
-            except Exception as e:
-                errors.append(f"{Path(path).name}: {e}")
-        summary[cat] = done
-        total_done += done
+    outcome = _transfer(jobs, move)
+    summary = {cat: 0 for cat, files in sorted_files.items() if files}
+    cat_of_job = [cat for cat, files in sorted_files.items() for _ in files]
+    for cat, place in zip(cat_of_job, outcome.places):
+        if place and place.target:
+            summary[cat] += 1
 
     action_past = "moved" if move else "copied"
-    result = f"{action_past.capitalize()} {total_done}/{len(matches)} samples into {dest_path}:\n\n"
+    result = (
+        f"{action_past.capitalize()} {outcome.done}/{len(matches)} samples into {dest_path}:\n\n"
+    )
     for cat, count in summary.items():
         result += f"  {cat}/: {count} files\n"
-    if errors:
-        result += f"\n{len(errors)} errors:\n"
-        for err in errors:
+    result += _notes(outcome, dest_path)
+    if outcome.errors:
+        result += f"\n{len(outcome.errors)} errors:\n"
+        for err in outcome.errors:
             result += f"  - {err}\n"
     return result
