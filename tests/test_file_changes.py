@@ -8,11 +8,13 @@ folders.
 import errno
 import os
 import shutil
+from pathlib import Path
 
 import pytest
 
+from digr.tools import organize
 from digr.tools._shared import copy_or_move, set_libraries
-from digr.tools.organize import copy_samples, rename_with_metadata
+from digr.tools.organize import copy_samples, rename_with_metadata, undo_rename
 from tests.conftest import preview_code, preview_first
 
 
@@ -242,15 +244,14 @@ def test_a_shortcut_moved_to_another_drive_stays_a_shortcut(library, tmp_path, t
 def test_a_locked_file_can_be_copied(library, tmp_path):
     """The lock is copied too, and a locked file cannot be renamed."""
     locked = 2  # what Finder's Locked box sets
-    source, copy = library / "snare.wav", tmp_path / "dest" / "snare.wav"
+    source = library / "snare.wav"
     os.chflags(source, locked)
     try:
         copy_or_move(source, tmp_path / "dest")
         assert _snapshot(tmp_path / "dest") == {"snare.wav": "SNARE"}
     finally:
-        for path in (source, copy):
-            if path.exists():
-                os.chflags(path, 0)
+        for path in (source, *(tmp_path / "dest").iterdir()):
+            os.chflags(path, 0)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows limits the whole path")
@@ -261,3 +262,151 @@ def test_a_very_long_name_can_be_copied(library, tmp_path):
     copy_or_move(library / name, tmp_path / "dest")
 
     assert _snapshot(tmp_path / "dest") == {name: "LONG"}
+
+
+# ---------------------------------------------------------------------------
+# Each file is checked again just before it is changed
+# ---------------------------------------------------------------------------
+
+
+def _after_each_rename(monkeypatch, happens):
+    """Run ``happens`` each time a file has been renamed."""
+    real = Path.rename
+
+    def rename(self, target):
+        landed = real(self, target)
+        happens()
+        return landed
+
+    monkeypatch.setattr(Path, "rename", rename)
+
+
+def _during_the_move(monkeypatch, first):
+    """Run ``first`` in place of the first file's move; the rest are real."""
+    real = organize.copy_or_move
+    waiting = [first]
+
+    def move(src, dest_dir, **options):
+        if waiting:
+            return waiting.pop()(lambda: real(src, dest_dir, **options))
+        return real(src, dest_dir, **options)
+
+    monkeypatch.setattr(organize, "copy_or_move", move)
+
+
+@pytest.fixture
+def pair(library):
+    return [_write(library / "Pack" / f"{n}.wav", n.upper()) for n in ("a", "b")]
+
+
+@pytest.mark.asyncio
+async def test_a_file_replaced_during_a_move_is_left_where_it_is(
+    pair, tmp_path, monkeypatch
+):
+    def slow(move):
+        landed = move()
+        pair[1].write_text("ANOTHER VERSION")
+        return landed
+
+    _during_the_move(monkeypatch, slow)
+    reply = await preview_first(
+        copy_samples, [str(p) for p in pair], str(tmp_path / "dest"), move=True
+    )
+
+    assert "Moved 1/2" in reply
+    assert "b.wav: it changed after the preview, so it was left as it was" in reply
+    assert pair[1].read_text() == "ANOTHER VERSION"
+    assert _snapshot(tmp_path / "dest") == {"a.wav": "A"}
+
+
+@pytest.mark.asyncio
+async def test_a_file_replaced_during_a_rename_keeps_its_name(pair, monkeypatch):
+    _after_each_rename(monkeypatch, lambda: pair[1].write_text("ANOTHER VERSION"))
+
+    reply = await preview_first(rename_with_metadata, [str(p) for p in pair], prefix="new")
+
+    assert "Renamed 1/2" in reply
+    assert "b.wav: it changed after the preview" in reply
+    assert _snapshot(pair[0].parent) == {"new_a.wav": "A", "b.wav": "ANOTHER VERSION"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changed, reason",
+    [("b.wav", "cannot restore, b.wav already exists"), ("new_b.wav", "it changed after")],
+)
+async def test_undo_checks_each_file_again_and_can_be_retried(
+    changed, reason, pair, monkeypatch
+):
+    """The old name is taken, or the file itself replaced, part way through."""
+    folder = pair[0].parent
+    await preview_first(rename_with_metadata, [str(p) for p in pair], prefix="new")
+    expected = {"a.wav": "A", "new_b.wav": "B", changed: "ARRIVED"}
+
+    with monkeypatch.context() as patched:
+        _after_each_rename(patched, lambda: (folder / changed).write_text("ARRIVED"))
+        reply = await preview_first(undo_rename)
+
+    assert "Restored 1/2" in reply
+    assert f"new_b.wav: {reason}" in reply
+    assert _snapshot(folder) == expected
+
+    (folder / "b.wav").unlink(missing_ok=True)
+    assert "Restored 1/1" in await preview_first(undo_rename)
+    assert (folder / "b.wav").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "second, said",
+    [
+        ("ONE", "kick.wav: left where it was. The preview expected kick.wav in that folder"),
+        ("TWO", "Saved under the new name the preview showed (1):\n  - kick.wav -> kick_1.wav"),
+    ],
+)
+async def test_the_reply_is_true_when_an_earlier_file_never_arrived(
+    second, said, library, tmp_path, monkeypatch
+):
+    """The preview counts on the first kick.wav being there by then."""
+    files = [
+        _write(library / "A" / "kick.wav", "ONE"),
+        _write(library / "B" / "kick.wav", second),
+    ]
+
+    def fail(move):
+        raise PermissionError("in use")
+
+    _during_the_move(monkeypatch, fail)
+    reply = await preview_first(
+        copy_samples, [str(f) for f in files], str(tmp_path / "dest"), move=True
+    )
+
+    assert said in reply
+    assert "because a different file has that name" not in reply
+    assert "same contents as kick.wav in that folder" not in reply
+    assert files[0].read_text() == "ONE"
+    assert files[1].exists() is (second == "ONE")
+
+
+@pytest.mark.asyncio
+async def test_a_destination_shortcut_pointed_elsewhere_needs_a_new_preview(
+    pair, tmp_path
+):
+    for name in ("one", "two"):
+        (tmp_path / name).mkdir()
+    link = tmp_path / "dest"
+    try:
+        link.symlink_to(tmp_path / "one", target_is_directory=True)
+    except OSError:
+        pytest.skip("shortcuts are not allowed here")
+    request = [str(p) for p in pair], str(link)
+    preview = await copy_samples(*request, move=True)
+
+    link.unlink()
+    link.symlink_to(tmp_path / "two", target_is_directory=True)
+    reply = await copy_samples(
+        *request, move=True, confirm=True, preview_code=preview_code(preview)
+    )
+
+    assert reply.startswith("NOT DONE: nothing was moved")
+    assert not list((tmp_path / "two").iterdir())

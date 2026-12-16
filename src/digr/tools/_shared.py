@@ -288,17 +288,28 @@ def get_saved_list(code: str) -> SavedList | None:
     return _saved_lists.get(code.strip().lower())
 
 
+def file_state(path: Path) -> tuple[int, int] | None:
+    """The size and date that tell one version of a file from another."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return (info.st_size, info.st_mtime_ns)
+
+
 def _as_shown(action: str, changes: list[tuple[Path, Path]]) -> tuple:
-    """Everything a preview promised: each file as it is now, and its new path."""
-    files = []
-    for old, new in changes:
-        try:
-            info = os.lstat(old)
-            state = (info.st_size, info.st_mtime_ns)
-        except OSError:
-            state = None
-        files.append((str(old), state, str(new)))
-    return (action, tuple(files))
+    """Everything a preview promised: each file as it is now, and its new path.
+
+    The real folder is kept beside the path as typed, because a shortcut can be
+    pointed somewhere else and still read the same.
+    """
+    return (
+        action,
+        tuple(
+            (str(old), file_state(old), str(new), os.path.realpath(new.parent))
+            for old, new in changes
+        ),
+    )
 
 
 def save_preview(action: str, changes: list[tuple[Path, Path]]) -> str:

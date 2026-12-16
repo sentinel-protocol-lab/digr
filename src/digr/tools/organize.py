@@ -24,6 +24,7 @@ from ._shared import (
     check_destination,
     choose_place,
     copy_or_move,
+    file_state,
     get_libraries,
     get_saved_list,
     identify_library,
@@ -38,6 +39,9 @@ from ._shared import (
     why_not_approved,
 )
 
+
+# Why a file is passed over when it is not the version the preview showed.
+_CHANGED = "it changed after the preview, so it was left as it was"
 
 # The most file names written out in one list at the end of a message. The
 # list's heading always gives the full number.
@@ -58,6 +62,8 @@ class _Outcome:
     jobs: list[_Job]
     places: list[Place | None] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    # In a plan, the version of each file the preview was about.
+    states: list[tuple[int, int] | None] = field(default_factory=list)
 
     @property
     def done(self) -> int:
@@ -97,7 +103,11 @@ def _once(files: list[tuple]) -> tuple[list[tuple], str]:
 def _plan(jobs: list[_Job]) -> _Outcome:
     """What would happen to each file. Touches nothing."""
     promised: dict[str, Path] = {}
-    return _Outcome(jobs, [choose_place(job.src, job.dest_dir, promised) for job in jobs])
+    return _Outcome(
+        jobs,
+        [choose_place(job.src, job.dest_dir, promised) for job in jobs],
+        states=[file_state(job.src) for job in jobs],
+    )
 
 
 def _approve(
@@ -137,17 +147,36 @@ def _transfer(jobs: list[_Job], move: bool, plan: _Outcome | None = None) -> _Ou
     for i, job in enumerate(jobs):
         try:
             place = plan.places[i] if plan else choose_place(job.src, job.dest_dir)
-            if plan and place.target and os.path.lexists(place.target):
-                raise FileExistsError(
-                    f"{place.target.name} appeared in that folder after the preview, "
-                    "so this file was left where it was"
-                )
+            if plan:
+                _check_still_as_planned(job.src, place, plan.states[i])
             copy_or_move(job.src, job.dest_dir, move=move, place=place)
             outcome.places.append(place)
         except Exception as e:
             outcome.places.append(None)
             outcome.errors.append(f"{job.src.name}: {e}")
     return outcome
+
+
+def _check_still_as_planned(src: Path, place: Place, state: tuple[int, int] | None) -> None:
+    """Stop one file of an approved move if things are no longer as shown.
+
+    Asked just before each file, because the files before it can take long
+    enough for this one or the folder to change, or can fail to arrive.
+    """
+    if place.target is None:
+        if not os.path.lexists(place.existing):
+            raise FileNotFoundError(
+                f"left where it was. The preview expected {place.existing.name} in that "
+                "folder with the same contents, but it is not there"
+            )
+        return
+    if os.path.lexists(place.target):
+        raise FileExistsError(
+            f"{place.target.name} appeared in that folder after the preview, "
+            "so this file was left where it was"
+        )
+    if file_state(src) != state:
+        raise ValueError(_CHANGED)
 
 
 def _why_left(src: Path, place: Place) -> str:
@@ -180,6 +209,7 @@ def _name_list(heading: str, lines: list[str]) -> str:
 def _notes(outcome: _Outcome, dest_path: Path, preview: bool = False) -> str:
     """Name the files that did not simply land under their own name."""
     renamed = []
+    as_shown = []
     left_alone = []
     for job, place in zip(outcome.jobs, outcome.places):
         if place is None:
@@ -189,12 +219,16 @@ def _notes(outcome: _Outcome, dest_path: Path, preview: bool = False) -> str:
         if place.target is None:
             left_alone.append(f"{name}: {_why_left(job.src, place)}")
         elif place.target.name != job.src.name:
-            renamed.append(f"{name} -> {place.target.name}")
+            # The file expected under that name may have failed to arrive.
+            taken = preview or os.path.lexists(job.dest_dir / job.src.name)
+            (renamed if taken else as_shown).append(f"{name} -> {place.target.name}")
     saved = "Will be saved" if preview else "Saved"
     left = "Will be left where they are" if preview else "Left where they were"
     return _name_list(
         f"{saved} under a new name, because a different file has that name", renamed
-    ) + _name_list(left, left_alone)
+    ) + _name_list("Saved under the new name the preview showed", as_shown) + _name_list(
+        left, left_alone
+    )
 
 
 def _approval_lines(action: str, changes: list[tuple[Path, Path]]) -> str:
@@ -686,6 +720,7 @@ async def rename_with_metadata(
     )
 
     changes = [(old, new) for old, new, _ in plan if old != new]
+    states = {old: file_state(old) for old, _ in changes}
     stop = ""
     if confirm and changes:
         stop = _turned_down(why_not_approved(preview_code, "rename", changes), "renamed")
@@ -723,6 +758,9 @@ async def rename_with_metadata(
         # macOS and Linux rename would replace that file without a word.
         if os.path.lexists(new):
             not_renamed.append(f"{old.name}: {new.name} already exists")
+            continue
+        if file_state(old) != states[old]:
+            not_renamed.append(f"{old.name}: {_CHANGED}")
             continue
         try:
             old.rename(new)
@@ -792,6 +830,7 @@ async def undo_rename(confirm: bool = False, preview_code: str = "") -> str:
             restorable.append((old, new, entry))
 
     changes = [(new, old) for old, new, _ in restorable]
+    states = {new: file_state(new) for new, _ in changes}
     stop = ""
     if confirm and changes:
         stop = _turned_down(why_not_approved(preview_code, "restore", changes), "renamed")
@@ -820,6 +859,12 @@ async def undo_rename(confirm: bool = False, preview_code: str = "") -> str:
     unreversed = list(blocked_entries)
     for old, new, entry in restorable:
         try:
+            # Asked again for each file: on macOS and Linux a rename replaces
+            # whatever has taken the old name since the check above.
+            if os.path.lexists(old):
+                raise FileExistsError(f"cannot restore, {old.name} already exists")
+            if file_state(new) != states[new]:
+                raise ValueError(_CHANGED)
             new.rename(old)
             restored += 1
         except Exception as e:
