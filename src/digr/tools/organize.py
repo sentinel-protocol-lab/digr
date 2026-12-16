@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple, Union
 
+from ._listing import code_line
 from ._query import (
     SOURCE_DETECTED,
     UNREADABLE_AIFF_CODEC_REASON,
@@ -29,6 +30,7 @@ from ._shared import (
     parse_filepaths,
     parse_result_numbers,
     search_all_libraries,
+    set_last_search_results,
     stays_inside,
 )
 
@@ -184,6 +186,8 @@ async def collect_samples(
 
     destination must be a full folder path, or start with ~ for the home folder.
     First call returns a PREVIEW. Call again with confirm=true to execute.
+    To take only some of the files in the preview, use collect_search_results with
+    their numbers and the search code the preview prints.
     """
     dest_path, dest_error = check_destination(destination)
     if dest_error:
@@ -209,7 +213,17 @@ async def collect_samples(
         result += "\nFiles:\n"
         for i, ((path, library_name), place) in enumerate(zip(matches, plan.places), 1):
             result += f"  {i}. {Path(path).name} ({library_name}){_mark(Path(path), place)}\n"
-        return result + repeat_note + _what_next(plan, move)
+        result += repeat_note
+        if plan.done:
+            # Saved as printed, so a number picked from this list means the file
+            # beside it and not one from an earlier search.
+            code = set_last_search_results(matches, f"files found for '{keyword}'")
+            result += (
+                f"\n{code_line(code)}\n"
+                "To take only some of these, use collect_search_results with their "
+                "numbers and this code. They go straight into the destination folder.\n"
+            )
+        return result + _what_next(plan, move)
 
     # Execute mode
     outcome = _transfer(jobs, move)
@@ -340,13 +354,14 @@ async def collect_search_results(
             "Use comma-separated numbers like '1,3,7' or ranges like '1-5'."
         )
 
-    # Map 1-based result numbers to 0-based indices
-    selected: list[tuple[str, str]] = []
+    # Each file keeps the number it was printed with, so the preview shows the
+    # same numbers as the list.
+    selected: list[tuple[str, str, int]] = []
     invalid: list[int] = []
     for num in indices:
         idx = num - 1
         if 0 <= idx < len(listed):
-            selected.append(listed[idx])
+            selected.append((*listed[idx], num))
         else:
             invalid.append(num)
 
@@ -359,15 +374,15 @@ async def collect_search_results(
     action = "MOVE" if move else "COPY"
 
     selected, repeat_note = _once(selected)
-    jobs = [_Job(Path(path), dest_path) for path, _ in selected]
+    jobs = [_Job(Path(path), dest_path) for path, _, _ in selected]
 
     if not confirm:
         plan = _plan(jobs)
         result = f"PREVIEW -- {action} {len(selected)} file(s) to:\n"
         result += f"   {dest_path}\n{source}\n"
         result += "Files:\n"
-        for i, ((path, library_name), place) in enumerate(zip(selected, plan.places), 1):
-            result += f"  {i}. {Path(path).name} ({library_name}){_mark(Path(path), place)}\n"
+        for (path, library_name, number), place in zip(selected, plan.places):
+            result += f"  {number}. {Path(path).name} ({library_name}){_mark(Path(path), place)}\n"
         if invalid:
             result += f"\nInvalid result numbers (skipped): {', '.join(str(n) for n in invalid)}\n"
         return result + repeat_note + _what_next(plan, move)
