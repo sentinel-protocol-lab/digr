@@ -219,6 +219,32 @@ async def test_a_file_the_preview_did_not_show_is_never_moved(library, tmp_path)
 
 
 @pytest.mark.asyncio
+async def test_a_twin_from_another_folder_needs_its_own_preview(library, tmp_path):
+    """Same name, size and date: only the folder says it is another file."""
+    twins = [_write(library / kit / "tom.wav", kit) for kit in ("ONE", "TWO")]
+    for twin in twins:
+        os.utime(twin, (1_000_000_000, 1_000_000_000))
+    before = _snapshot(tmp_path)
+    request = str(tmp_path / "dest")
+
+    code = preview_code(await copy_samples([str(twins[0])], request, move=True))
+    reply = await copy_samples(
+        [str(twins[1])], request, move=True, confirm=True, preview_code=code
+    )
+
+    assert DIFFERENT in reply
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.asyncio
+async def test_a_move_preview_warns_that_the_originals_go(library, tmp_path):
+    kick, dest = str(library / "Pack" / "kick_a.wav"), str(tmp_path / "dest")
+
+    assert "originals will be deleted" in await copy_samples([kick], dest, move=True)
+    assert "originals will be deleted" not in await copy_samples([kick], dest)
+
+
+@pytest.mark.asyncio
 async def test_another_destination_needs_its_own_preview(library, tmp_path):
     before = _snapshot(tmp_path)
     code = preview_code(await collect_samples("kick", str(tmp_path / "one"), move=True))

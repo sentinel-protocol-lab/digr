@@ -1,7 +1,7 @@
 """A copy by number uses the list its code was printed under, and no other.
 
-Every chat shares one running Digr, and a request does not say which chat it
-came from. So the last search can always be somebody else's, and the numbers
+Chats in one app share one running Digr, and a request does not say which chat
+it came from. So the last search can always be somebody else's, and the numbers
 alone never say which list they mean.
 """
 

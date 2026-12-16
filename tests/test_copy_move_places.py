@@ -156,6 +156,7 @@ async def test_a_shortcut_to_the_folder_counts_as_the_folder(library, tmp_path):
     reply = await preview_first(copy_samples, [str(kick)], str(shortcut), move=True)
 
     assert "Moved 0/1" in reply
+    assert "already in this folder" in reply
     assert _snapshot(library) == {"Kicks/kick.wav": "KICK"}
 
 
@@ -169,6 +170,7 @@ async def test_the_folder_typed_in_other_capitals_counts_as_the_folder(library):
     reply = await preview_first(copy_samples, [str(kick)], str(shouted), move=True)
 
     assert "Moved 0/1" in reply
+    assert "already in this folder" in reply
     assert _snapshot(library) == {"Kicks/kick.wav": "KICK"}
 
 

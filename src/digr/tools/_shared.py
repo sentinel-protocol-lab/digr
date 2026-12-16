@@ -50,8 +50,8 @@ class SavedList(NamedTuple):
     label: str
 
 
-# Every chat talks to the same running Digr, and nothing in a request says which
-# chat it came from. So each list gets a code of its own, and copying by number
+# Chats in one app talk to the same running Digr, and nothing in a request says
+# which chat it came from. So each list gets a code of its own, and copying by number
 # needs the code: "the last list" could be another chat's. Oldest first.
 _saved_lists: dict[str, SavedList] = {}
 MAX_SAVED_LISTS = 50
@@ -67,9 +67,10 @@ _CODE_LENGTH = 5
 _previews: dict[str, tuple] = {}
 MAX_PREVIEWS = 50
 
-# Folders that hold installed programs. Going by place and not by product means
-# any program's own files are recognised. ProgramData is where many Windows
-# programs keep the content they install.
+# Where programs are usually installed. Going by place and not by product means
+# no program has to be known by name. ProgramData is where many Windows programs
+# keep the content they install. Content a program puts anywhere else, such as
+# /Library on a Mac, is not recognised.
 _PROGRAM_FOLDERS = ("/Applications", "/usr", "/opt", "/snap")
 _PROGRAM_FOLDER_VARIABLES = (
     "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA",

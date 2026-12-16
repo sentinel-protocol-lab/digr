@@ -18,6 +18,7 @@ from digr.tools.organize import (
     collect_search_results,
     copy_samples,
     rename_with_metadata,
+    sort_samples,
     undo_rename,
 )
 from digr.tools.search import search_samples
@@ -466,3 +467,74 @@ async def test_the_reply_names_numbers_that_were_not_in_the_list(move, pair, tmp
 
     assert "1/1 file(s)" in reply
     assert "Invalid result numbers (skipped): 7, 9" in reply
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("move", [False, True])
+async def test_missing_files_are_named_beforehand_and_counted_afterwards(
+    move, pair, tmp_path
+):
+    gone = pair[0].with_name("gone.wav")
+    request = [str(pair[0]), str(gone)], str(tmp_path / "dest")
+
+    preview = await copy_samples(*request, move=move)
+    reply = await preview_first(copy_samples, *request, move=move)
+
+    assert f"1 file(s) not found (will be skipped):\n  - {gone}" in preview
+    assert "Skipped 1 missing file(s)" in reply
+
+
+@pytest.mark.asyncio
+async def test_a_sort_counts_what_arrived_and_not_what_was_planned(
+    library, tmp_path, monkeypatch
+):
+    for name in ("kick_a.wav", "kick_b.wav"):
+        _write(library / "Pack" / name, name)
+
+    def fail(move):
+        raise PermissionError("in use")
+
+    _during_the_move(monkeypatch, fail)
+    reply = await preview_first(sort_samples, "pack", str(tmp_path / "dest"), move=True)
+
+    assert "Moved 1/2" in reply
+    assert "Kicks/: 1 files" in reply
+
+
+@pytest.mark.asyncio
+async def test_a_broken_shortcut_that_appears_during_a_move_is_not_replaced(
+    pair, tmp_path, monkeypatch
+):
+    target = tmp_path / "dest" / "b.wav"
+
+    def slow(move):
+        landed = move()
+        try:
+            target.symlink_to(tmp_path / "nowhere.wav")
+        except OSError:
+            pytest.skip("shortcuts are not allowed here")
+        return landed
+
+    _during_the_move(monkeypatch, slow)
+    reply = await preview_first(
+        copy_samples, [str(p) for p in pair], str(tmp_path / "dest"), move=True
+    )
+
+    assert "b.wav appeared in that folder after the preview" in reply
+    assert target.is_symlink()
+    assert pair[1].read_text() == "B"
+
+
+@pytest.mark.asyncio
+async def test_an_undo_that_fails_can_be_retried(pair, monkeypatch):
+    await preview_first(rename_with_metadata, [str(p) for p in pair], prefix="new")
+
+    def refuse(self, target):
+        raise PermissionError("in use")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "rename", refuse)
+        assert "Restored 0/2" in await preview_first(undo_rename)
+
+    assert "Restored 2/2" in await preview_first(undo_rename)
+    assert _snapshot(pair[0].parent) == {"a.wav": "A", "b.wav": "B"}
