@@ -22,8 +22,8 @@ from ._shared import (
     check_destination,
     choose_place,
     copy_or_move,
-    get_last_search_results,
     get_libraries,
+    get_saved_list,
     identify_library,
     is_plain_name,
     parse_filepaths,
@@ -298,24 +298,36 @@ async def collect_search_results(
     destination: str,
     move: bool = False,
     confirm: bool = False,
+    search_code: str = "",
 ) -> str:
-    """Copy or move specific samples from the LAST search or folder listing by result number.
+    """Copy or move specific samples from a search or folder listing by result number.
 
     Call search_samples (or search_samples_by_bpm, or list_all_samples_in_folder) first, then
     use the result numbers it printed (e.g., '1,3,7' or '1-5') to select files. Each number
     means the file printed beside it; a file's full path is the folder line above it plus
     its name.
+    search_code is REQUIRED: the "Search code" printed under that same list. Without it
+    nothing is copied, because the numbers could belong to another chat's search.
     destination must be a full folder path, or start with ~ for the home folder.
     First call returns a PREVIEW. Call again with confirm=true to execute.
     """
-    last_results = get_last_search_results()
-    if not last_results:
-        return (
-            "ERROR: No search results cached.\n"
-            "Hint: Run search_samples(keyword=\"your keyword\") (or "
-            "list_all_samples_in_folder) first, "
-            "then use collect_search_results with the result numbers."
+    saved = get_saved_list(search_code)
+    if saved is None:
+        # Never offers a code here: the newest one may be another chat's.
+        problem = (
+            f"There is no saved list with the search code '{search_code.strip()}'"
+            if search_code.strip()
+            else "No search code was given, so there is no telling which list these "
+            "numbers are from"
         )
+        return (
+            f"ERROR: {problem}. Nothing was copied or moved.\n"
+            "Hint: Use the code printed under the list the numbers came from. If it is "
+            "gone, run search_samples(keyword=\"your keyword\") (or "
+            "list_all_samples_in_folder) again and use the numbers and code it prints."
+        )
+    listed = saved.results
+    source = f"From: {saved.label}\n" if saved.label else ""
 
     dest_path, dest_error = check_destination(destination)
     if dest_error:
@@ -333,15 +345,15 @@ async def collect_search_results(
     invalid: list[int] = []
     for num in indices:
         idx = num - 1
-        if 0 <= idx < len(last_results):
-            selected.append(last_results[idx])
+        if 0 <= idx < len(listed):
+            selected.append(listed[idx])
         else:
             invalid.append(num)
 
     if not selected:
         return (
             f"ERROR: None of the result numbers are valid. "
-            f"Last search had {len(last_results)} results (1-{len(last_results)})."
+            f"That list has {len(listed)} results (1-{len(listed)})."
         )
 
     action = "MOVE" if move else "COPY"
@@ -352,7 +364,7 @@ async def collect_search_results(
     if not confirm:
         plan = _plan(jobs)
         result = f"PREVIEW -- {action} {len(selected)} file(s) to:\n"
-        result += f"   {dest_path}\n\n"
+        result += f"   {dest_path}\n{source}\n"
         result += "Files:\n"
         for i, ((path, library_name), place) in enumerate(zip(selected, plan.places), 1):
             result += f"  {i}. {Path(path).name} ({library_name}){_mark(Path(path), place)}\n"
@@ -365,6 +377,7 @@ async def collect_search_results(
 
     action_past = "moved" if move else "copied"
     result = f"{action_past.capitalize()} {outcome.done}/{len(selected)} file(s) to {dest_path}\n"
+    result += source
     result += _notes(outcome, dest_path) + repeat_note
     if outcome.errors:
         result += f"\n{len(outcome.errors)} error(s):\n"

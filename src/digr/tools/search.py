@@ -20,7 +20,7 @@ from ._query import (
     label_bpm,
     parse_query,
 )
-from ._listing import COLLECT_HINT, ListedFile, render_files, showing
+from ._listing import COLLECT_HINT, ListedFile, code_line, render_files, showing
 from ._shared import (
     audio_warming_message,
     get_libraries,
@@ -385,7 +385,7 @@ async def search_samples(keyword: str, max_results: int = 100) -> str:
     Results are grouped by folder: each folder is printed once with its full
     path, and a file's full path is the folder line above it plus its name.
     The header gives the real total ("showing 100 of 422"). Use the result
-    numbers with collect_search_results.
+    numbers and the search code with collect_search_results.
     """
     outcome = search_libraries(keyword, max_results, allow_partial=True)
     matches = outcome.matches
@@ -452,10 +452,11 @@ async def search_samples(keyword: str, max_results: int = 100) -> str:
     # printed, in that order -- never the engine's own ranked list, which the
     # grouping reorders. A cache that disagrees with the numbers on screen
     # makes "copy number 7" copy a different file.
-    set_last_search_results(shown)
+    code = set_last_search_results(shown, f"search for '{keyword}'")
 
     if outcome.deadline_reached:
         sections.append(TRUNCATION_NOTE)
+    sections.append(code_line(code))
     sections.append(COLLECT_HINT)
 
     return "\n\n".join(sections)
@@ -490,7 +491,7 @@ async def _search_by_bpm_no_range(keyword: str, max_results: int, audio) -> str:
     text, shown = render_files(_listed(rows))
     # What render_files printed, in the order it printed it -- not `matches`,
     # which the grouping reorders.
-    set_last_search_results(shown)
+    code = set_last_search_results(shown, f"tempo search for '{keyword}'")
 
     sections = [
         f"Found samples matching '{keyword}' "
@@ -499,6 +500,7 @@ async def _search_by_bpm_no_range(keyword: str, max_results: int, audio) -> str:
     ]
     if outcome.deadline_reached:
         sections.append(TRUNCATION_NOTE)
+    sections.append(code_line(code))
     sections.append(COLLECT_HINT)
 
     return "\n\n".join(sections)
@@ -639,7 +641,7 @@ async def _search_by_bpm_ranged(
     # What render_files printed, in printed order, across both sections --
     # collect_search_results indexes into this, and the grouping reorders each
     # section, so the rows' own order would copy the wrong file.
-    set_last_search_results(shown)
+    code = set_last_search_results(shown, f"tempo search for '{keyword}'{range_note}")
 
     notes: list[str] = []
     if total_candidates > 0:
@@ -655,6 +657,7 @@ async def _search_by_bpm_ranged(
 
     if outcome.deadline_reached:
         sections.append(TRUNCATION_NOTE)
+    sections.append(code_line(code))
     sections.append(COLLECT_HINT)
 
     return "\n\n".join(sections)
@@ -688,7 +691,7 @@ async def search_samples_by_bpm(
 
     Results are grouped by folder, with each folder's full path printed once;
     a file's full path is the folder line above it plus its name. Use the
-    result numbers with collect_search_results.
+    result numbers and the search code with collect_search_results.
     """
     bpm_filter = _resolve_bpm_filter(min_bpm, max_bpm)
     effective_range = bpm_filter

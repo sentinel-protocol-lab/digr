@@ -3,6 +3,7 @@
 import heapq
 import json
 import os
+import secrets
 import shutil
 import sys
 import threading
@@ -10,6 +11,7 @@ import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 from ._query import (
     BpmTarget,
@@ -37,8 +39,27 @@ SAMPLE_SUFFIXES = AUDIO_SUFFIXES | MIDI_SUFFIXES
 # per-file check in the walk actually uses. Sorted only for a stable repr.
 _SUFFIX_MATCH = tuple(sorted(SAMPLE_SUFFIXES))
 
-# Cache for last search results so collect_search_results can reference them by index
+# The most recent results list printed, by any chat.
 _last_search_results: list[tuple[str, str]] = []  # [(path, library_name), ...]
+
+
+class SavedList(NamedTuple):
+    """A numbered list as it was printed, and what produced it."""
+
+    results: list[tuple[str, str]]
+    label: str
+
+
+# Every chat talks to the same running Digr, and nothing in a request says which
+# chat it came from. So each list gets a code of its own, and copying by number
+# needs the code: "the last list" could be another chat's. Oldest first.
+_saved_lists: dict[str, SavedList] = {}
+MAX_SAVED_LISTS = 50
+
+# Letters only, so a code can never be read as a number, and no vowels, so it
+# never spells a word.
+_CODE_LETTERS = "bcdfghjkmnpqrstvwxz"
+_CODE_LENGTH = 5
 
 # Libraries dict set at server startup from config
 _libraries: dict[str, Path] = {}
@@ -214,10 +235,36 @@ def _save_libraries_to_config(exclude_path: Path | None = None) -> None:
         )
 
 
-def set_last_search_results(results: list[tuple[str, str]]) -> None:
-    """Update the cached search results."""
+def set_last_search_results(results: list[tuple[str, str]], label: str = "") -> str:
+    """Save a printed list and return the code that gets it back.
+
+    ``label`` says what produced it ("search for 'kick'"), so a preview can name
+    it. An empty list has nothing to pick from and gets no code. Exactly the same
+    list printed again keeps its code; any difference in the files or their order
+    makes it a new list, so an old code never changes what its numbers mean.
+
+    Codes are random rather than counted, because Digr forgets its lists when it
+    restarts: a counted code from before would then point at a new search.
+    """
     global _last_search_results
     _last_search_results = results
+    if not results:
+        return ""
+    saved = SavedList(results, label)
+    code = next((known for known, kept in _saved_lists.items() if kept == saved), "")
+    # Taken out and put back, so a list in use again counts as the newest.
+    _saved_lists.pop(code, None)
+    while not code or code in _saved_lists:
+        code = "".join(secrets.choice(_CODE_LETTERS) for _ in range(_CODE_LENGTH))
+    _saved_lists[code] = saved
+    while len(_saved_lists) > MAX_SAVED_LISTS:
+        del _saved_lists[next(iter(_saved_lists))]
+    return code
+
+
+def get_saved_list(code: str) -> SavedList | None:
+    """The list saved under ``code``, or None."""
+    return _saved_lists.get(code.strip().lower())
 
 
 def get_last_search_results() -> list[tuple[str, str]]:

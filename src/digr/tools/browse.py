@@ -5,7 +5,7 @@ import time
 from pathlib import Path
 
 from . import _shared
-from ._listing import COLLECT_HINT, ListedFile, render_files, showing
+from ._listing import COLLECT_HINT, ListedFile, code_line, render_files, showing
 from ._shared import (
     AUDIO_SUFFIXES,
     MIDI_SUFFIXES,
@@ -232,8 +232,8 @@ async def list_all_samples_in_folder(folder_name: str, max_results: int = 100) -
 
     The whole folder is read, sorted by library, then folder, then name (numbers
     in natural order, so "Loop 2" comes before "Loop 10"), and the first
-    max_results are shown with the true total. The numbers work with
-    collect_search_results, like search results.
+    max_results are shown with the true total. The numbers and the search code
+    work with collect_search_results, like search results.
     """
     libraries = get_libraries()
     max_results = max(1, max_results)
@@ -283,9 +283,8 @@ async def list_all_samples_in_folder(folder_name: str, max_results: int = 100) -
         [ListedFile(path, library_name) for _, path, library_name in found[:max_results]]
     )
     # Saved from what render_files printed, so these numbers work with
-    # collect_search_results and mean the file printed beside them. Replaces
-    # whatever search was saved before, which would otherwise be copied from.
-    set_last_search_results(shown)
+    # collect_search_results and mean the file printed beside them.
+    code = set_last_search_results(shown, f"folder listing of '{folder_name}'")
 
     sections = [
         f"Listing samples in '{folder_name}' "
@@ -296,6 +295,7 @@ async def list_all_samples_in_folder(folder_name: str, max_results: int = 100) -
         sections.append(LISTING_TRUNCATION_NOTE)
     elif len(shown) < len(found):
         sections.append("Increase max_results to see more.")
+    sections.append(code_line(code))
     sections.append(COLLECT_HINT)
 
     return "\n\n".join(sections)

@@ -1,5 +1,6 @@
 """Shared test fixtures."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,12 @@ import pytest
 from digr.config import Config
 from digr.tools import _shared
 from digr.tools._shared import set_libraries
+
+
+def search_code(text: str) -> str:
+    """The code printed under a results list, read the way an assistant reads it."""
+    (code,) = re.findall(r"^Search code: (\w+)$", text, re.MULTILINE)
+    return code
 
 
 @pytest.fixture(autouse=True)

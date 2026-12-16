@@ -18,6 +18,7 @@ from digr.tools.organize import (
     sort_samples,
 )
 from digr.tools.search import search_samples
+from tests.conftest import search_code
 
 TOOLS = ["collect_samples", "copy_samples", "collect_search_results", "sort_samples"]
 
@@ -60,9 +61,11 @@ async def _send(tool, files, destination, move, confirm):
             [str(f) for f in files], destination, move=move, confirm=confirm
         )
     if tool == "collect_search_results":
-        await search_samples("kick")
+        code = search_code(await search_samples("kick"))
         numbers = f"1-{len(files)}"
-        return await collect_search_results(numbers, destination, move=move, confirm=confirm)
+        return await collect_search_results(
+            numbers, destination, move=move, confirm=confirm, search_code=code
+        )
     return await sort_samples(
         "kick", destination, categories="Kicks", move=move, confirm=confirm
     )
@@ -193,10 +196,12 @@ def test_folders_on_a_disk_without_file_numbers_are_told_apart(tmp_path, monkeyp
 @pytest.mark.asyncio
 async def test_a_file_that_has_gone_is_an_error_not_already_there(library):
     kick = _write(library / "Kicks" / "kick.wav", "KICK")
-    await search_samples("kick")
+    code = search_code(await search_samples("kick"))
     kick.unlink()
 
-    reply = await collect_search_results("1", str(kick.parent), confirm=True)
+    reply = await collect_search_results(
+        "1", str(kick.parent), confirm=True, search_code=code
+    )
 
     assert "already in this folder" not in reply
     assert "1 error(s)" in reply

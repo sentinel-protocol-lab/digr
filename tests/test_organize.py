@@ -14,6 +14,7 @@ from digr.tools.organize import (
     undo_rename,
 )
 from digr.tools.search import search_samples
+from tests.conftest import search_code
 
 
 @pytest.mark.asyncio
@@ -71,9 +72,9 @@ async def test_collect_search_results_no_cache(mock_libraries, tmp_path):
 @pytest.mark.asyncio
 async def test_collect_search_results_preview(mock_libraries, tmp_path):
     # First, run a search to populate cache
-    await search_samples("kick", max_results=5)
+    code = search_code(await search_samples("kick", max_results=5))
     dest = str(tmp_path / "collected")
-    result = await collect_search_results("1,2", dest, confirm=False)
+    result = await collect_search_results("1,2", dest, confirm=False, search_code=code)
     assert "PREVIEW" in result
 
 

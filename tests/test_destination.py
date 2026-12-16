@@ -22,6 +22,7 @@ from digr.tools.organize import (
     sort_samples,
 )
 from digr.tools.search import search_samples
+from tests.conftest import search_code
 
 TOOLS = ["collect_samples", "copy_samples", "collect_search_results", "sort_samples"]
 
@@ -48,8 +49,10 @@ async def _run(tool, sample_dir, destination, confirm):
     if tool == "copy_samples":
         return await copy_samples([kick], destination, confirm=confirm)
     if tool == "collect_search_results":
-        await search_samples("kick", max_results=5)
-        return await collect_search_results("1,2", destination, confirm=confirm)
+        code = search_code(await search_samples("kick", max_results=5))
+        return await collect_search_results(
+            "1,2", destination, confirm=confirm, search_code=code
+        )
     return await sort_samples(
         "kick", destination, categories="Kicks,Other", max_results=5, confirm=confirm
     )
