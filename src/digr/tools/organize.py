@@ -3,6 +3,7 @@
 import os
 import unicodedata
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple, Union
@@ -194,6 +195,33 @@ def _mark(src: Path, place: Place) -> str:
     return ""
 
 
+def _move_list(plan: _Outcome, dest_path: Path, numbers: Sequence[int | None]) -> str:
+    """Every file of a move, under the folder it comes from, with where it goes.
+
+    Two files can share a name, so the folder is what tells them apart.
+    """
+    text = ""
+    folder = None
+    for number, job, place in zip(numbers, plan.jobs, plan.places):
+        if job.src.parent != folder:
+            folder = job.src.parent
+            text += f"From {os.path.join(folder, '')}\n"
+        text += f"  {f'{number}.' if number else '-'} {job.src.name}"
+        if place.target and job.dest_dir != dest_path:
+            text += f" -> {job.dest_dir.relative_to(dest_path)}{os.sep}"
+        text += f"{_mark(job.src, place)}\n"
+    return text
+
+
+def _by_folder(plan: _Outcome) -> _Outcome:
+    """The same plan, with files from one folder side by side."""
+    order: dict[Path, list[int]] = {}
+    for i, job in enumerate(plan.jobs):
+        order.setdefault(job.src.parent, []).append(i)
+    together = [i for group in order.values() for i in group]
+    return _Outcome([plan.jobs[i] for i in together], [plan.places[i] for i in together])
+
+
 def _name_list(heading: str, lines: list[str]) -> str:
     """A headed list with its full count, cut off after a few names."""
     if not lines:
@@ -254,6 +282,8 @@ def _approval_lines(action: str, changes: list[tuple[Path, Path]]) -> str:
 def _what_next(plan: _Outcome, move: bool) -> str:
     """How a preview ends: ask for the go-ahead, or say there is nothing to do."""
     verb = "move" if move else "copy"
+    if not plan.jobs:
+        return f"\nNothing to {verb}."
     if not plan.done:
         return f"\nNothing to {verb}: the files are already there."
     if not move:
@@ -302,6 +332,12 @@ async def collect_samples(
 
     action = "MOVE" if move else "COPY"
     matches, repeat_note = _once(matches)
+    if move:
+        # In the order they are shown, so the numbers run on from folder to folder.
+        groups: dict[Path, list[tuple[str, str]]] = {}
+        for match in matches:
+            groups.setdefault(Path(match[0]).parent, []).append(match)
+        matches = [match for group in groups.values() for match in group]
     jobs = [
         _Job(Path(path), _collect_dir(Path(path), library_name, dest_path, flatten))
         for path, library_name in matches
@@ -313,9 +349,12 @@ async def collect_samples(
         result += f"   {dest_path}\n"
         if flatten:
             result += "   (flatten: all files into one folder)\n"
-        result += "\nFiles:\n"
-        for i, ((path, library_name), place) in enumerate(zip(matches, plan.places), 1):
-            result += f"  {i}. {Path(path).name} ({library_name}){_mark(Path(path), place)}\n"
+        if move:
+            result += "\n" + _move_list(plan, dest_path, range(1, len(matches) + 1))
+        else:
+            result += "\nFiles:\n"
+            for i, ((path, library_name), place) in enumerate(zip(matches, plan.places), 1):
+                result += f"  {i}. {Path(path).name} ({library_name}){_mark(Path(path), place)}\n"
         result += repeat_note
         if plan.done:
             # Saved as printed, so a number picked from this list means the file
@@ -404,9 +443,12 @@ async def copy_samples(
     if not confirm or stop:
         result = stop + f"PREVIEW -- {action} {len(file_info)} file(s) to:\n"
         result += f"   {dest_path}\n\n"
-        result += "Files:\n"
-        for i, ((src, lib_name), place) in enumerate(zip(file_info, plan.places), 1):
-            result += f"  {i}. {src.name} ({lib_name}){_mark(src, place)}\n"
+        if move:
+            result += _move_list(plan, dest_path, range(1, len(file_info) + 1))
+        else:
+            result += "Files:\n"
+            for i, ((src, lib_name), place) in enumerate(zip(file_info, plan.places), 1):
+                result += f"  {i}. {src.name} ({lib_name}){_mark(src, place)}\n"
         if missing:
             result += f"\n{len(missing)} file(s) not found (will be skipped):\n"
             for m in missing:
@@ -498,24 +540,34 @@ async def collect_search_results(
     action = "MOVE" if move else "COPY"
 
     selected, repeat_note = _once(selected)
+    # The list can be older than the folder it describes.
+    gone = [f"{number}. {Path(p).name}" for p, _, number in selected if not os.path.isfile(p)]
+    selected = [entry for entry in selected if os.path.isfile(entry[0])]
     jobs = [_Job(Path(path), dest_path) for path, _, _ in selected]
 
     plan, stop = _approve(jobs, move, confirm, preview_code)
     if not confirm or stop:
         result = stop + f"PREVIEW -- {action} {len(selected)} file(s) to:\n"
         result += f"   {dest_path}\n{source}\n"
-        result += "Files:\n"
-        for (path, library_name, number), place in zip(selected, plan.places):
-            result += f"  {number}. {Path(path).name} ({library_name}){_mark(Path(path), place)}\n"
+        if move:
+            result += _move_list(plan, dest_path, [number for _, _, number in selected])
+        else:
+            result += "Files:\n"
+            for (path, library_name, number), place in zip(selected, plan.places):
+                name = f"{Path(path).name} ({library_name})"
+                result += f"  {number}. {name}{_mark(Path(path), place)}\n"
+        result += _name_list("No longer there, so they will be skipped", gone)
         if invalid:
             result += f"\nInvalid result numbers (skipped): {', '.join(str(n) for n in invalid)}\n"
         return result + repeat_note + _what_next(plan, move)
 
     # Execute mode
     outcome = _transfer(jobs, move, plan)
+    outcome.errors += [f"{name}: no longer there" for name in gone]
 
     action_past = "moved" if move else "copied"
-    result = f"{action_past.capitalize()} {outcome.done}/{len(selected)} file(s) to {dest_path}\n"
+    total = len(selected) + len(gone)
+    result = f"{action_past.capitalize()} {outcome.done}/{total} file(s) to {dest_path}\n"
     result += source
     result += _notes(outcome, dest_path) + repeat_note
     if outcome.errors:
@@ -965,19 +1017,25 @@ async def sort_samples(
             if not files:
                 continue
             result += f"  {cat}/ ({len(files)} files)\n"
+            if move:
+                continue
             for path, lib_name in files[:5]:
                 result += f"   - {Path(path).name} ({lib_name})\n"
             if len(files) > 5:
                 result += f"   ... and {len(files) - 5} more\n"
             result += "\n"
+        if move:
+            result += "\n" + _move_list(_by_folder(plan), dest_path, [None] * len(jobs)) + "\n"
 
         empty_cats = [c for c, f in sorted_files.items() if not f]
         if empty_cats:
             result += f"(Empty categories skipped: {', '.join(empty_cats)})\n\n"
 
-        # Only a few names per category are listed above, so the files that will
-        # not simply land are named here instead of on their own lines.
-        result = result.rstrip("\n") + "\n" + _notes(plan, dest_path, preview=True)
+        result = result.rstrip("\n") + "\n"
+        if not move:
+            # Only a few names per category are listed above, so the files that will
+            # not simply land are named here instead of on their own lines.
+            result += _notes(plan, dest_path, preview=True)
         return result + repeat_note + _what_next(plan, move)
 
     # Execute mode

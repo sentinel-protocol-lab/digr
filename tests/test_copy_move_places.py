@@ -104,8 +104,8 @@ async def test_only_the_files_already_there_are_left_alone(library):
     )
 
     lines = preview.splitlines()
-    assert "  1. kick_a.wav (Test Library) -> will be left alone (already in this folder)" in lines
-    assert "  2. kick_b.wav (Test Library)" in lines
+    assert "  1. kick_a.wav -> will be left alone (already in this folder)" in lines
+    assert "  2. kick_b.wav" in lines
     assert "ACTION REQUIRED" in preview
     assert "Moved 1/2" in reply
     assert _snapshot(library) == {"Kicks/kick_a.wav": "A", "Kicks/kick_b.wav": "B"}
