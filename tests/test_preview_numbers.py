@@ -7,7 +7,7 @@ import pytest
 from digr.tools._shared import set_libraries
 from digr.tools.organize import collect_samples, collect_search_results
 from digr.tools.search import search_samples
-from tests.conftest import search_code
+from tests.conftest import preview_first, search_code
 
 
 @pytest.fixture
@@ -70,8 +70,12 @@ async def test_a_number_from_the_collect_preview_gets_the_file_shown(move, libra
     assert len(shown) == 3
 
     # Not the middle one: that would be right even for a list saved backwards.
-    reply = await collect_search_results(
-        "3", str(tmp_path / "dest"), move=move, confirm=True, search_code=search_code(preview)
+    reply = await preview_first(
+        collect_search_results,
+        "3",
+        str(tmp_path / "dest"),
+        move=move,
+        search_code=search_code(preview),
     )
 
     # Straight into the folder, which is what the preview says will happen.

@@ -18,7 +18,7 @@ from digr.tools.organize import (
     sort_samples,
 )
 from digr.tools.search import search_samples
-from tests.conftest import search_code
+from tests.conftest import preview_first, search_code
 
 TOOLS = ["collect_samples", "copy_samples", "collect_search_results", "sort_samples"]
 
@@ -50,25 +50,23 @@ def library(tmp_path):
 async def _send(tool, files, destination, move, confirm):
     """Send ``files``, which must be everything a search for "kick" finds, to
     ``destination`` with one of the four tools. sort_samples files them under
-    Kicks, inside the destination."""
+    Kicks, inside the destination. Going ahead includes the preview it needs."""
     destination = str(destination)
+    options = {"move": move}
     if tool == "collect_samples":
-        return await collect_samples(
-            "kick", destination, move=move, flatten=True, confirm=confirm
-        )
-    if tool == "copy_samples":
-        return await copy_samples(
-            [str(f) for f in files], destination, move=move, confirm=confirm
-        )
-    if tool == "collect_search_results":
-        code = search_code(await search_samples("kick"))
-        numbers = f"1-{len(files)}"
-        return await collect_search_results(
-            numbers, destination, move=move, confirm=confirm, search_code=code
-        )
-    return await sort_samples(
-        "kick", destination, categories="Kicks", move=move, confirm=confirm
-    )
+        call, first = collect_samples, "kick"
+        options["flatten"] = True
+    elif tool == "copy_samples":
+        call, first = copy_samples, [str(f) for f in files]
+    elif tool == "collect_search_results":
+        call, first = collect_search_results, f"1-{len(files)}"
+        options["search_code"] = search_code(await search_samples("kick"))
+    else:
+        call, first = sort_samples, "kick"
+        options["categories"] = "Kicks"
+    if confirm:
+        return await preview_first(call, first, destination, **options)
+    return await call(first, destination, **options)
 
 
 # ---------------------------------------------------------------------------
@@ -101,8 +99,8 @@ async def test_only_the_files_already_there_are_left_alone(library):
     elsewhere = _write(library / "New" / "kick_b.wav", "B")
 
     preview = await copy_samples([str(here), str(elsewhere)], str(here.parent), move=True)
-    reply = await copy_samples(
-        [str(here), str(elsewhere)], str(here.parent), move=True, confirm=True
+    reply = await preview_first(
+        copy_samples, [str(here), str(elsewhere)], str(here.parent), move=True
     )
 
     lines = preview.splitlines()
@@ -119,12 +117,12 @@ async def test_sorting_twice_with_move_changes_nothing_the_second_time(library, 
     _write(library / "Pack" / "snare.wav", "SNARE")
     sorted_into = library / "Sorted"
 
-    await sort_samples("pack", str(sorted_into), move=True, confirm=True)
+    await preview_first(sort_samples, "pack", str(sorted_into), move=True)
     once = _snapshot(library)
     assert once == {"Sorted/Kicks/kick.wav": "KICK", "Sorted/Snares/snare.wav": "SNARE"}
 
     # The files now sit under "Sorted", so that is what finds them again.
-    reply = await sort_samples("sorted", str(sorted_into), move=True, confirm=True)
+    reply = await preview_first(sort_samples, "sorted", str(sorted_into), move=True)
 
     assert _snapshot(library) == once
     assert "Moved 0/2" in reply
@@ -139,7 +137,7 @@ async def test_collecting_into_the_library_itself_leaves_every_file_alone(librar
     _write(library / "Pack B" / "kick_b.wav", "B")
     before = _snapshot(library)
 
-    reply = await collect_samples("kick", str(library), move=True, confirm=True)
+    reply = await preview_first(collect_samples, "kick", str(library), move=True)
 
     assert _snapshot(library) == before
     assert "Moved 0/2" in reply
@@ -155,7 +153,7 @@ async def test_a_shortcut_to_the_folder_counts_as_the_folder(library, tmp_path):
     except (OSError, NotImplementedError):
         pytest.skip("this system does not allow creating shortcuts here")
 
-    reply = await copy_samples([str(kick)], str(shortcut), move=True, confirm=True)
+    reply = await preview_first(copy_samples, [str(kick)], str(shortcut), move=True)
 
     assert "Moved 0/1" in reply
     assert _snapshot(library) == {"Kicks/kick.wav": "KICK"}
@@ -168,7 +166,7 @@ async def test_the_folder_typed_in_other_capitals_counts_as_the_folder(library):
     if not shouted.exists():
         pytest.skip("this disk tells capitals apart, so that is another folder")
 
-    reply = await copy_samples([str(kick)], str(shouted), move=True, confirm=True)
+    reply = await preview_first(copy_samples, [str(kick)], str(shouted), move=True)
 
     assert "Moved 0/1" in reply
     assert _snapshot(library) == {"Kicks/kick.wav": "KICK"}
@@ -375,7 +373,7 @@ async def test_a_file_listed_twice_is_counted_once(move, library, tmp_path):
     destination = str(tmp_path / "dest")
 
     preview = await copy_samples([kick, kick], destination, move=move)
-    reply = await copy_samples([kick, kick], destination, move=move, confirm=True)
+    reply = await preview_first(copy_samples, [kick, kick], destination, move=move)
 
     assert _snapshot(tmp_path / "dest") == {"kick.wav": "KICK"}
     assert "1/1 file(s)" in reply

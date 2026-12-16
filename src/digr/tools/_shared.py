@@ -61,6 +61,20 @@ MAX_SAVED_LISTS = 50
 _CODE_LETTERS = "bcdfghjkmnpqrstvwxz"
 _CODE_LENGTH = 5
 
+# Moving and renaming change the user's own files, so neither happens without
+# the code its preview printed. Each code stands for exactly what that preview
+# showed, and works once. Oldest first.
+_previews: dict[str, tuple] = {}
+MAX_PREVIEWS = 50
+
+# Folders that hold installed programs. Going by place and not by product means
+# any program's own files are recognised. ProgramData is where many Windows
+# programs keep the content they install.
+_PROGRAM_FOLDERS = ("/Applications", "/usr", "/opt", "/snap")
+_PROGRAM_FOLDER_VARIABLES = (
+    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA",
+)
+
 # Libraries dict set at server startup from config
 _libraries: dict[str, Path] = {}
 
@@ -235,6 +249,14 @@ def _save_libraries_to_config(exclude_path: Path | None = None) -> None:
         )
 
 
+def _new_code() -> str:
+    """A random code that nothing else is using."""
+    code = ""
+    while not code or code in _saved_lists or code in _previews:
+        code = "".join(secrets.choice(_CODE_LETTERS) for _ in range(_CODE_LENGTH))
+    return code
+
+
 def set_last_search_results(results: list[tuple[str, str]], label: str = "") -> str:
     """Save a printed list and return the code that gets it back.
 
@@ -254,8 +276,7 @@ def set_last_search_results(results: list[tuple[str, str]], label: str = "") -> 
     code = next((known for known, kept in _saved_lists.items() if kept == saved), "")
     # Taken out and put back, so a list in use again counts as the newest.
     _saved_lists.pop(code, None)
-    while not code or code in _saved_lists:
-        code = "".join(secrets.choice(_CODE_LETTERS) for _ in range(_CODE_LENGTH))
+    code = code or _new_code()
     _saved_lists[code] = saved
     while len(_saved_lists) > MAX_SAVED_LISTS:
         del _saved_lists[next(iter(_saved_lists))]
@@ -265,6 +286,62 @@ def set_last_search_results(results: list[tuple[str, str]], label: str = "") -> 
 def get_saved_list(code: str) -> SavedList | None:
     """The list saved under ``code``, or None."""
     return _saved_lists.get(code.strip().lower())
+
+
+def _as_shown(action: str, changes: list[tuple[Path, Path]]) -> tuple:
+    """Everything a preview promised: each file as it is now, and its new path."""
+    files = []
+    for old, new in changes:
+        try:
+            info = os.lstat(old)
+            state = (info.st_size, info.st_mtime_ns)
+        except OSError:
+            state = None
+        files.append((str(old), state, str(new)))
+    return (action, tuple(files))
+
+
+def save_preview(action: str, changes: list[tuple[Path, Path]]) -> str:
+    """Remember what a preview showed and return the code that approves it."""
+    code = _new_code()
+    _previews[code] = _as_shown(action, changes)
+    while len(_previews) > MAX_PREVIEWS:
+        del _previews[next(iter(_previews))]
+    return code
+
+
+def why_not_approved(code: str, action: str, changes: list[tuple[Path, Path]]) -> str:
+    """Why these changes may not go ahead, or "" when their preview was shown.
+
+    An accepted code is used up here, so one preview allows one run.
+    """
+    code = code.strip().lower()
+    if not code:
+        return "no preview code was given"
+    if code not in _previews:
+        return f"no preview is waiting with the code '{code}'"
+    if _previews[code] != _as_shown(action, changes):
+        return "the files, their new places or their names are not the ones in that preview"
+    del _previews[code]
+    return ""
+
+
+def installed_program(path: Path) -> str:
+    """The installed program's folder that ``path`` is inside, or ""."""
+    roots = [Path(folder) for folder in _PROGRAM_FOLDERS]
+    roots += [Path(os.environ[v]) for v in _PROGRAM_FOLDER_VARIABLES if os.environ.get(v)]
+    written = Path(os.path.abspath(path))
+    # A library can be a shortcut to a folder inside a program.
+    real = Path(os.path.realpath(written.parent)) / written.name
+    for full in (written, real):
+        for folder in reversed(full.parents):
+            if folder.suffix.lower() == ".app":
+                return str(folder)
+            # The folder just below one of the roots is the program's own.
+            if any(_name_key(folder.parent) == _name_key(root) for root in roots):
+                if folder != folder.parent:
+                    return str(folder)
+    return ""
 
 
 def get_last_search_results() -> list[tuple[str, str]]:

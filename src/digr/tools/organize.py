@@ -2,6 +2,7 @@
 
 import os
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple, Union
@@ -26,12 +27,15 @@ from ._shared import (
     get_libraries,
     get_saved_list,
     identify_library,
+    installed_program,
     is_plain_name,
     parse_filepaths,
     parse_result_numbers,
+    save_preview,
     search_all_libraries,
     set_last_search_results,
     stays_inside,
+    why_not_approved,
 )
 
 
@@ -57,7 +61,16 @@ class _Outcome:
 
     @property
     def done(self) -> int:
-        return sum(1 for place in self.places if place and place.target)
+        return len(self.changes)
+
+    @property
+    def changes(self) -> list[tuple[Path, Path]]:
+        """Each file that does not stay put, with its new path."""
+        return [
+            (job.src, place.target)
+            for job, place in zip(self.jobs, self.places)
+            if place and place.target
+        ]
 
 
 def _once(files: list[tuple]) -> tuple[list[tuple], str]:
@@ -87,16 +100,48 @@ def _plan(jobs: list[_Job]) -> _Outcome:
     return _Outcome(jobs, [choose_place(job.src, job.dest_dir, promised) for job in jobs])
 
 
-def _transfer(jobs: list[_Job], move: bool) -> _Outcome:
+def _approve(
+    jobs: list[_Job], move: bool, confirm: bool, preview_code: str
+) -> tuple[_Outcome | None, str]:
+    """The plan, and why a go-ahead is turned down ("" when it is not).
+
+    A copy leaves the originals alone, so it can run without a preview and then
+    has no plan.
+    """
+    if confirm and not move:
+        return None, ""
+    plan = _plan(jobs)
+    if not confirm or not plan.done:
+        return plan, ""
+    return plan, _turned_down(why_not_approved(preview_code, "move", plan.changes), "moved")
+
+
+def _turned_down(reason: str, done: str) -> str:
+    """What goes above the preview that is shown instead of doing the work."""
+    if not reason:
+        return ""
+    return (
+        f"NOT DONE: nothing was {done}, because {reason}. "
+        "This is the preview of what would happen now.\n\n"
+    )
+
+
+def _transfer(jobs: list[_Job], move: bool, plan: _Outcome | None = None) -> _Outcome:
     """Copy or move each file, recording what really happened to it.
 
-    Each place is chosen just before its file is written, not taken from a
-    plan, so the reply is right even if the folder changed since the preview.
+    With a ``plan``, each file goes exactly where the approved preview said or
+    stays where it is. Without one, its place is chosen just before it is
+    written, so the reply is right even if the folder changed since the preview.
     """
     outcome = _Outcome(jobs)
-    for job in jobs:
+    for i, job in enumerate(jobs):
         try:
-            place = choose_place(job.src, job.dest_dir)
+            place = plan.places[i] if plan else choose_place(job.src, job.dest_dir)
+            if plan and place.target and os.path.lexists(place.target):
+                raise FileExistsError(
+                    f"{place.target.name} appeared in that folder after the preview, "
+                    "so this file was left where it was"
+                )
             copy_or_move(job.src, job.dest_dir, move=move, place=place)
             outcome.places.append(place)
         except Exception as e:
@@ -152,15 +197,36 @@ def _notes(outcome: _Outcome, dest_path: Path, preview: bool = False) -> str:
     ) + _name_list(left, left_alone)
 
 
+def _approval_lines(action: str, changes: list[tuple[Path, Path]]) -> str:
+    """What the user needs to know before a yes, and the code that carries it."""
+    doing = "Moving" if action == "move" else "Renaming"
+    libraries = Counter(identify_library(old) for old, _ in changes)
+    text = f"\n{doing} {len(changes)} file(s) from: "
+    text += ", ".join(f"{name} ({count})" for name, count in libraries.most_common())
+    programs = Counter(filter(None, (installed_program(old) for old, _ in changes)))
+    if programs:
+        text += (
+            f"\nWARNING: {programs.total()} of these files are inside an installed program "
+            f"({', '.join(programs)}). {doing} them can break it, and any project that "
+            "uses them. Copying is safe."
+        )
+    return text + (
+        f"\n\nPreview code: {save_preview(action, changes)}\n"
+        "ACTION REQUIRED: Show the user this preview and ask for their go-ahead. Only after "
+        f"they say yes, call again with confirm=true and this preview_code to {action} "
+    )
+
+
 def _what_next(plan: _Outcome, move: bool) -> str:
     """How a preview ends: ask for the go-ahead, or say there is nothing to do."""
     verb = "move" if move else "copy"
     if not plan.done:
         return f"\nNothing to {verb}: the files are already there."
-    text = f"\nACTION REQUIRED: Call again with confirm=true to execute this {verb}."
-    if move:
-        text += "\nWARNING: This will PERMANENTLY MOVE files -- originals will be deleted!"
-    return text
+    if not move:
+        return "\nACTION REQUIRED: Call again with confirm=true to execute this copy."
+    return _approval_lines("move", plan.changes) + (
+        "them.\nWARNING: This will PERMANENTLY MOVE files -- originals will be deleted!"
+    )
 
 
 def _collect_dir(src: Path, library_name: str, dest_path: Path, flatten: bool) -> Path:
@@ -181,11 +247,14 @@ async def collect_samples(
     move: bool = False,
     flatten: bool = False,
     confirm: bool = False,
+    preview_code: str = "",
 ) -> str:
     """Copy or move samples matching a keyword into a destination folder.
 
     destination must be a full folder path, or start with ~ for the home folder.
     First call returns a PREVIEW. Call again with confirm=true to execute.
+    A move also needs the preview_code its preview printed: show the user the preview and
+    get their yes first. Without that code, or if anything changed since, nothing is moved.
     To take only some of the files in the preview, use collect_search_results with
     their numbers and the search code the preview prints.
     """
@@ -204,9 +273,9 @@ async def collect_samples(
         for path, library_name in matches
     ]
 
-    if not confirm:
-        plan = _plan(jobs)
-        result = f"PREVIEW -- {action} {len(matches)} samples to:\n"
+    plan, stop = _approve(jobs, move, confirm, preview_code)
+    if not confirm or stop:
+        result = stop + f"PREVIEW -- {action} {len(matches)} samples to:\n"
         result += f"   {dest_path}\n"
         if flatten:
             result += "   (flatten: all files into one folder)\n"
@@ -226,7 +295,7 @@ async def collect_samples(
         return result + _what_next(plan, move)
 
     # Execute mode
-    outcome = _transfer(jobs, move)
+    outcome = _transfer(jobs, move, plan)
 
     action_past = "moved" if move else "copied"
     result = f"{action_past.capitalize()} {outcome.done}/{len(matches)} samples to {dest_path}\n"
@@ -243,11 +312,14 @@ async def copy_samples(
     destination: str,
     move: bool = False,
     confirm: bool = False,
+    preview_code: str = "",
 ) -> str:
     """Copy or move specific audio files by their exact file paths into a destination folder.
 
     destination must be a full folder path, or start with ~ for the home folder.
     First call returns a PREVIEW. Call again with confirm=true to execute.
+    A move also needs the preview_code its preview printed: show the user the preview and
+    get their yes first. Without that code, or if anything changed since, nothing is moved.
     Accepts filepaths as a JSON array of strings.
     """
     paths = parse_filepaths(filepaths)
@@ -279,9 +351,9 @@ async def copy_samples(
     file_info, repeat_note = _once(file_info)
     jobs = [_Job(src, dest_path) for src, _ in file_info]
 
-    if not confirm:
-        plan = _plan(jobs)
-        result = f"PREVIEW -- {action} {len(file_info)} file(s) to:\n"
+    plan, stop = _approve(jobs, move, confirm, preview_code)
+    if not confirm or stop:
+        result = stop + f"PREVIEW -- {action} {len(file_info)} file(s) to:\n"
         result += f"   {dest_path}\n\n"
         result += "Files:\n"
         for i, ((src, lib_name), place) in enumerate(zip(file_info, plan.places), 1):
@@ -293,7 +365,7 @@ async def copy_samples(
         return result + repeat_note + _what_next(plan, move)
 
     # Execute mode
-    outcome = _transfer(jobs, move)
+    outcome = _transfer(jobs, move, plan)
 
     action_past = "moved" if move else "copied"
     result = f"{action_past.capitalize()} {outcome.done}/{len(file_info)} file(s) to {dest_path}\n"
@@ -313,6 +385,7 @@ async def collect_search_results(
     move: bool = False,
     confirm: bool = False,
     search_code: str = "",
+    preview_code: str = "",
 ) -> str:
     """Copy or move specific samples from a search or folder listing by result number.
 
@@ -324,6 +397,8 @@ async def collect_search_results(
     nothing is copied, because the numbers could belong to another chat's search.
     destination must be a full folder path, or start with ~ for the home folder.
     First call returns a PREVIEW. Call again with confirm=true to execute.
+    A move also needs the preview_code its preview printed: show the user the preview and
+    get their yes first. Without that code, or if anything changed since, nothing is moved.
     """
     saved = get_saved_list(search_code)
     if saved is None:
@@ -376,9 +451,9 @@ async def collect_search_results(
     selected, repeat_note = _once(selected)
     jobs = [_Job(Path(path), dest_path) for path, _, _ in selected]
 
-    if not confirm:
-        plan = _plan(jobs)
-        result = f"PREVIEW -- {action} {len(selected)} file(s) to:\n"
+    plan, stop = _approve(jobs, move, confirm, preview_code)
+    if not confirm or stop:
+        result = stop + f"PREVIEW -- {action} {len(selected)} file(s) to:\n"
         result += f"   {dest_path}\n{source}\n"
         result += "Files:\n"
         for (path, library_name, number), place in zip(selected, plan.places):
@@ -388,7 +463,7 @@ async def collect_search_results(
         return result + repeat_note + _what_next(plan, move)
 
     # Execute mode
-    outcome = _transfer(jobs, move)
+    outcome = _transfer(jobs, move, plan)
 
     action_past = "moved" if move else "copied"
     result = f"{action_past.capitalize()} {outcome.done}/{len(selected)} file(s) to {dest_path}\n"
@@ -424,10 +499,13 @@ async def rename_with_metadata(
     include_bpm: bool = False,
     include_key: bool = False,
     confirm: bool = False,
+    preview_code: str = "",
 ) -> str:
     """Rename audio samples by adding a prefix and/or appending detected BPM and musical key.
 
-    First call returns a PREVIEW of old -> new names. Call again with confirm=true to execute.
+    First call returns a PREVIEW of old -> new names. Show it to the user. Once they say yes,
+    call again with confirm=true and the preview_code it printed. Without that code, or if
+    anything changed since, nothing is renamed and a new preview comes back.
     Prefix-only renaming needs no audio analysis. BPM/key detection requires the [audio] extras.
     A file is never renamed onto a name that is already taken: it is skipped and listed.
 
@@ -589,8 +667,13 @@ async def rename_with_metadata(
         f"\nListed more than once, counted once: {', '.join(repeats)}\n" if repeats else ""
     )
 
-    if not confirm:
-        result = "PREVIEW -- Rename plan:\n\n"
+    changes = [(old, new) for old, new, _ in plan if old != new]
+    stop = ""
+    if confirm and changes:
+        stop = _turned_down(why_not_approved(preview_code, "rename", changes), "renamed")
+
+    if not confirm or stop:
+        result = stop + "PREVIEW -- Rename plan:\n\n"
         for old, new, info in plan:
             if old == new:
                 result += f"  {old.name} -- {info} (SKIPPED)\n"
@@ -598,7 +681,9 @@ async def rename_with_metadata(
                 result += f"  {old.name}\n  -> {new.name} ({info})\n\n"
         if repeat_note:
             result += repeat_note + "\n"
-        result += f"ACTION REQUIRED: Call again with confirm=true to rename these {len(plan)} files."
+        if not changes:
+            return result + "Nothing to rename."
+        result += _approval_lines("rename", changes).lstrip("\n") + f"these {len(plan)} files."
         result += "\nThis will modify filenames permanently."
         return result
 
@@ -743,12 +828,15 @@ async def sort_samples(
     max_results: int = 100,
     move: bool = False,
     confirm: bool = False,
+    preview_code: str = "",
 ) -> str:
     """Sort samples matching a keyword into categorized subfolders.
 
     destination must be a full folder path, or start with ~ for the home folder.
     Default categories: Kicks, Snares, Claps, HiHats, Percussion, Bass, FX, Loops, Other.
     First call returns a PREVIEW. Call again with confirm=true to execute.
+    A move also needs the preview_code its preview printed: show the user the preview and
+    get their yes first. Without that code, or if anything changed since, nothing is moved.
     """
     dest_path, dest_error = check_destination(destination)
     if dest_error:
@@ -801,9 +889,9 @@ async def sort_samples(
         for path, _ in files
     ]
 
-    if not confirm:
-        plan = _plan(jobs)
-        result = f"PREVIEW -- Sort {len(matches)} samples into {dest_path}:\n\n"
+    plan, stop = _approve(jobs, move, confirm, preview_code)
+    if not confirm or stop:
+        result = stop + f"PREVIEW -- Sort {len(matches)} samples into {dest_path}:\n\n"
         for cat, files in sorted_files.items():
             if not files:
                 continue
@@ -824,7 +912,7 @@ async def sort_samples(
         return result + repeat_note + _what_next(plan, move)
 
     # Execute mode
-    outcome = _transfer(jobs, move)
+    outcome = _transfer(jobs, move, plan)
     summary = {cat: 0 for cat, files in sorted_files.items() if files}
     cat_of_job = [cat for cat, files in sorted_files.items() for _ in files]
     for cat, place in zip(cat_of_job, outcome.places):

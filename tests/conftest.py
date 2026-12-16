@@ -16,6 +16,19 @@ def search_code(text: str) -> str:
     return code
 
 
+def preview_code(text: str) -> str:
+    """The code a preview printed, or "" when it offered nothing to do."""
+    codes = re.findall(r"^Preview code: (\w+)$", text, re.MULTILINE)
+    assert len(codes) <= 1
+    return codes[0] if codes else ""
+
+
+async def preview_first(tool, *args, **kwargs) -> str:
+    """Run a tool the way it is meant to be used: preview, then go ahead."""
+    preview = await tool(*args, **kwargs)
+    return await tool(*args, **kwargs, confirm=True, preview_code=preview_code(preview))
+
+
 @pytest.fixture(autouse=True)
 def _isolate_config_dir(tmp_path_factory, monkeypatch):
     """Redirect every config write into a throwaway temp dir.

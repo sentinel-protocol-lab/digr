@@ -20,6 +20,7 @@ import pytest
 from digr.tools import _audio_analysis
 from digr.tools._query import SOURCE_DETECTED
 from digr.tools.organize import _listing_key, rename_with_metadata, undo_rename
+from tests.conftest import preview_first
 
 
 def _write(folder, name: str, content: bytes):
@@ -44,7 +45,7 @@ async def test_a_taken_name_is_never_replaced_on_confirm(tmp_path):
     kick = _write(tmp_path, "kick.wav", b"KICK")
     other = _write(tmp_path, "drums_kick.wav", b"OLD")
 
-    result = await rename_with_metadata(str(kick), prefix="drums", confirm=True)
+    result = await preview_first(rename_with_metadata, str(kick), prefix="drums")
 
     assert other.read_bytes() == b"OLD"
     assert kick.read_bytes() == b"KICK"
@@ -61,7 +62,7 @@ async def test_a_name_taken_by_another_file_in_the_batch_is_not_replaced(tmp_pat
     first = _write(tmp_path, "x.wav", b"FIRST")
     second = _write(tmp_path, "p_x.wav", b"SECOND")
 
-    await rename_with_metadata([str(first), str(second)], prefix="p", confirm=True)
+    await preview_first(rename_with_metadata, [str(first), str(second)], prefix="p")
 
     assert first.read_bytes() == b"FIRST"
     assert (tmp_path / "p_p_x.wav").read_bytes() == b"SECOND"
@@ -104,7 +105,7 @@ async def test_a_file_listed_twice_is_counted_once(respell, tmp_path):
     both = [str(path), str(again)]
 
     preview = await rename_with_metadata(both, prefix="p", confirm=False)
-    result = await rename_with_metadata(both, prefix="p", confirm=True)
+    result = await preview_first(rename_with_metadata, both, prefix="p")
 
     assert "rename these 1 files" in preview
     assert "SKIPPED" not in preview
@@ -122,7 +123,7 @@ async def test_the_same_name_in_two_folders_is_two_files(tmp_path):
         (tmp_path / folder).mkdir()
         paths.append(_write(tmp_path / folder, "kick.wav", folder.encode()))
 
-    result = await rename_with_metadata([str(p) for p in paths], prefix="p", confirm=True)
+    result = await preview_first(rename_with_metadata, [str(p) for p in paths], prefix="p")
 
     assert "Renamed 2/2" in result
     assert (tmp_path / "A" / "p_kick.wav").read_bytes() == b"A"
@@ -141,7 +142,7 @@ async def test_two_names_for_one_recording_are_two_renames(link, tmp_path):
     except (OSError, NotImplementedError):
         pytest.skip("this system does not allow creating links here")
 
-    result = await rename_with_metadata([str(kick), str(alias)], prefix="p", confirm=True)
+    result = await preview_first(rename_with_metadata, [str(kick), str(alias)], prefix="p")
 
     assert "Renamed 2/2" in result
     assert sorted(p.name for p in tmp_path.iterdir()) == ["p_alias.wav", "p_kick.wav"]
@@ -185,7 +186,7 @@ async def test_two_files_heading_for_one_name_are_told_apart_in_the_preview(
     both = [str(first), str(second)]
 
     preview = await rename_with_metadata(both, include_bpm=True, include_key=True)
-    result = await rename_with_metadata(both, include_bpm=True, include_key=True, confirm=True)
+    result = await preview_first(rename_with_metadata, both, include_bpm=True, include_key=True)
 
     assert "a_120bpm_C.wav is already the new name of a.wav" in preview
     assert "a_120bpm_C.wav is already the new name of a.wav" in result
@@ -213,8 +214,10 @@ async def test_the_reply_accounts_for_every_file(tmp_path, monkeypatch):
         lambda y, sr=22050, filename="": SimpleNamespace(tempo=120.0, source=SOURCE_DETECTED),
     )
 
-    result = await rename_with_metadata(
-        [str(p) for p in paths] + [str(tmp_path / "gone.wav")], include_bpm=True, confirm=True
+    result = await preview_first(
+        rename_with_metadata,
+        [str(p) for p in paths] + [str(tmp_path / "gone.wav")],
+        include_bpm=True,
     )
 
     assert "Renamed 1/5" in result
@@ -231,8 +234,8 @@ async def test_a_batch_that_renamed_nothing_says_there_is_nothing_new_to_undo(tm
     kick = _write(tmp_path, "kick.wav", b"KICK")
     _write(tmp_path, "p_kick.wav", b"OLD")
 
-    nothing = await rename_with_metadata(str(kick), prefix="p", confirm=True)
-    something = await rename_with_metadata(str(kick), prefix="q", confirm=True)
+    nothing = await preview_first(rename_with_metadata, str(kick), prefix="p")
+    something = await preview_first(rename_with_metadata, str(kick), prefix="q")
 
     assert "Nothing was renamed, so there is nothing new to undo." in nothing
     assert "nothing new to undo" not in something
@@ -246,7 +249,7 @@ async def test_undo_works_from_another_folder_after_a_relative_path(tmp_path, mo
     _write(here, "kick.wav", b"KICK")
 
     monkeypatch.chdir(here)
-    await rename_with_metadata("kick.wav", prefix="p", confirm=True)
+    await preview_first(rename_with_metadata, "kick.wav", prefix="p")
     monkeypatch.chdir(elsewhere)
     await undo_rename(confirm=True)
 
@@ -263,9 +266,12 @@ async def test_a_name_taken_after_the_preview_stage_is_still_not_replaced(
     first = _write(tmp_path, "a.wav", b"FIRST")
     second = _write(tmp_path, "b.wav", b"SECOND")
     arrives_later = tmp_path / "p_a_120bpm.wav"
+    loaded = []
 
     def slow_load(path, duration=30):
-        if path.endswith("b.wav"):
+        loaded.append(path)
+        # The second time, so after the preview and during the real run.
+        if path.endswith("b.wav") and loaded.count(path) == 2:
             arrives_later.write_bytes(b"ARRIVED")
         return np.zeros(10), 22050
 
@@ -275,8 +281,8 @@ async def test_a_name_taken_after_the_preview_stage_is_still_not_replaced(
     monkeypatch.setattr(_audio_analysis, "load_audio", slow_load)
     monkeypatch.setattr(_audio_analysis, "detect_tempo_with_hint", steady_tempo)
 
-    result = await rename_with_metadata(
-        [str(first), str(second)], prefix="p", include_bpm=True, confirm=True
+    result = await preview_first(
+        rename_with_metadata, [str(first), str(second)], prefix="p", include_bpm=True
     )
 
     assert arrives_later.read_bytes() == b"ARRIVED"
@@ -297,7 +303,7 @@ async def test_a_broken_shortcut_on_the_new_name_counts_as_taken(tmp_path):
         pytest.skip("this system does not allow creating shortcuts here")
 
     preview = await rename_with_metadata(str(kick), prefix="drums", confirm=False)
-    await rename_with_metadata(str(kick), prefix="drums", confirm=True)
+    await preview_first(rename_with_metadata, str(kick), prefix="drums")
 
     assert "drums_kick.wav already exists" in preview
     assert link.is_symlink()
