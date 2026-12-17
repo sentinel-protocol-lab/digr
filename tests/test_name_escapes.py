@@ -9,6 +9,7 @@ whatever folder drive C happens to be on.
 import pytest
 
 from digr.tools.organize import rename_with_metadata, sort_samples
+from tests.conftest import preview_first
 
 
 def _snapshot(folder):
@@ -76,6 +77,6 @@ async def test_an_ordinary_prefix_still_works(tmp_path):
     kick = tmp_path / "kick.wav"
     kick.write_bytes(b"KICK")
 
-    await rename_with_metadata(str(kick), prefix="DnB 174.5", confirm=True)
+    await preview_first(rename_with_metadata, str(kick), prefix="DnB 174.5")
 
     assert (tmp_path / "DnB 174.5_kick.wav").read_bytes() == b"KICK"

@@ -12,6 +12,7 @@ from digr.tools.organize import (
     sort_samples,
 )
 from digr.tools.search import search_samples
+from tests.conftest import search_code
 
 
 class TestServerCreation:
@@ -127,16 +128,16 @@ class TestSearchThenCollectWorkflow:
 
     @pytest.mark.asyncio
     async def test_search_then_collect_preview(self, mock_libraries, tmp_path):
-        await search_samples("kick", max_results=5)
+        code = search_code(await search_samples("kick", max_results=5))
         dest = str(tmp_path / "collected")
-        result = await collect_search_results("1,2", dest, confirm=False)
+        result = await collect_search_results("1,2", dest, confirm=False, search_code=code)
         assert "PREVIEW" in result
 
     @pytest.mark.asyncio
     async def test_search_then_collect_execute(self, mock_libraries, tmp_path):
-        await search_samples("kick", max_results=5)
+        code = search_code(await search_samples("kick", max_results=5))
         dest = str(tmp_path / "collected")
-        result = await collect_search_results("1", dest, confirm=True)
+        result = await collect_search_results("1", dest, confirm=True, search_code=code)
         assert "Copied 1/1" in result
         assert (tmp_path / "collected").exists()
 

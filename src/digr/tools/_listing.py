@@ -17,9 +17,15 @@ from dataclasses import dataclass
 # Printed under every list, so the reader can rebuild a full path from what it sees.
 COLLECT_HINT = (
     "A file's full path is the folder line above it plus its name. "
-    "Use collect_search_results with the result numbers above to copy/move "
-    "files to a folder."
+    "Use collect_search_results with the result numbers above and this list's "
+    "search code to copy/move files to a folder."
 )
+
+
+def code_line(code: str) -> str:
+    """The line that gives a list its code, worded the same in every tool."""
+    return f"Search code: {code}"
+
 
 # A drive letter ("C:\" or "C:/") or a network share ("\\server\...").
 _WINDOWS_PATH = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")

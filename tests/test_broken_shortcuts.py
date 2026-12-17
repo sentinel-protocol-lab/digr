@@ -10,6 +10,7 @@ import pytest
 
 from digr.tools._shared import copy_or_move
 from digr.tools.organize import rename_with_metadata, undo_rename
+from tests.conftest import preview_first
 
 
 def _broken_shortcut(link, target):
@@ -43,11 +44,11 @@ def test_a_copy_or_move_steps_around_a_broken_shortcut(move, tmp_path):
 async def test_undo_leaves_a_broken_shortcut_on_the_old_name_alone(tmp_path):
     kick = tmp_path / "kick.wav"
     kick.write_bytes(b"KICK")
-    await rename_with_metadata(str(kick), prefix="p", confirm=True)
+    await preview_first(rename_with_metadata, str(kick), prefix="p")
     _broken_shortcut(kick, tmp_path / "gone.wav")
 
     preview = await undo_rename(confirm=False)
-    result = await undo_rename(confirm=True)
+    result = await preview_first(undo_rename)
 
     for reply in (preview, result):
         assert "cannot restore, kick.wav already exists" in reply
@@ -56,5 +57,5 @@ async def test_undo_leaves_a_broken_shortcut_on_the_old_name_alone(tmp_path):
 
     # The entry is kept, so clearing the name makes the undo work.
     kick.unlink()
-    await undo_rename(confirm=True)
+    await preview_first(undo_rename)
     assert kick.read_bytes() == b"KICK"

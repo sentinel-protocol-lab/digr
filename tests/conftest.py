@@ -1,5 +1,6 @@
 """Shared test fixtures."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,25 @@ import pytest
 from digr.config import Config
 from digr.tools import _shared
 from digr.tools._shared import set_libraries
+
+
+def search_code(text: str) -> str:
+    """The code printed under a results list, read the way an assistant reads it."""
+    (code,) = re.findall(r"^Search code: (\w+)$", text, re.MULTILINE)
+    return code
+
+
+def preview_code(text: str) -> str:
+    """The code a preview printed, or "" when it offered nothing to do."""
+    codes = re.findall(r"^Preview code: (\w+)$", text, re.MULTILINE)
+    assert len(codes) <= 1
+    return codes[0] if codes else ""
+
+
+async def preview_first(tool, *args, **kwargs) -> str:
+    """Run a tool the way it is meant to be used: preview, then go ahead."""
+    preview = await tool(*args, **kwargs)
+    return await tool(*args, **kwargs, confirm=True, preview_code=preview_code(preview))
 
 
 @pytest.fixture(autouse=True)

@@ -3,12 +3,15 @@
 import heapq
 import json
 import os
+import secrets
 import shutil
 import sys
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 from ._query import (
     BpmTarget,
@@ -36,8 +39,42 @@ SAMPLE_SUFFIXES = AUDIO_SUFFIXES | MIDI_SUFFIXES
 # per-file check in the walk actually uses. Sorted only for a stable repr.
 _SUFFIX_MATCH = tuple(sorted(SAMPLE_SUFFIXES))
 
-# Cache for last search results so collect_search_results can reference them by index
+# The most recent results list printed, by any chat.
 _last_search_results: list[tuple[str, str]] = []  # [(path, library_name), ...]
+
+
+class SavedList(NamedTuple):
+    """A numbered list as it was printed, and what produced it."""
+
+    results: list[tuple[str, str]]
+    label: str
+
+
+# Chats in one app talk to the same running Digr, and nothing in a request says
+# which chat it came from. So each list gets a code of its own, and copying by number
+# needs the code: "the last list" could be another chat's. Oldest first.
+_saved_lists: dict[str, SavedList] = {}
+MAX_SAVED_LISTS = 50
+
+# Letters only, so a code can never be read as a number, and no vowels, so it
+# never spells a word.
+_CODE_LETTERS = "bcdfghjkmnpqrstvwxz"
+_CODE_LENGTH = 5
+
+# Moving and renaming change the user's own files, so neither happens without
+# the code its preview printed. Each code stands for exactly what that preview
+# showed, and works once. Oldest first.
+_previews: dict[str, tuple] = {}
+MAX_PREVIEWS = 50
+
+# Where programs are usually installed. Going by place and not by product means
+# no program has to be known by name. ProgramData is where many Windows programs
+# keep the content they install. Content a program puts anywhere else, such as
+# /Library on a Mac, is not recognised.
+_PROGRAM_FOLDERS = ("/Applications", "/usr", "/opt", "/snap")
+_PROGRAM_FOLDER_VARIABLES = (
+    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PROGRAMDATA",
+)
 
 # Libraries dict set at server startup from config
 _libraries: dict[str, Path] = {}
@@ -213,10 +250,110 @@ def _save_libraries_to_config(exclude_path: Path | None = None) -> None:
         )
 
 
-def set_last_search_results(results: list[tuple[str, str]]) -> None:
-    """Update the cached search results."""
+def _new_code() -> str:
+    """A random code that nothing else is using."""
+    code = ""
+    while not code or code in _saved_lists or code in _previews:
+        code = "".join(secrets.choice(_CODE_LETTERS) for _ in range(_CODE_LENGTH))
+    return code
+
+
+def set_last_search_results(results: list[tuple[str, str]], label: str = "") -> str:
+    """Save a printed list and return the code that gets it back.
+
+    ``label`` says what produced it ("search for 'kick'"), so a preview can name
+    it. An empty list has nothing to pick from and gets no code. Exactly the same
+    list printed again keeps its code; any difference in the files or their order
+    makes it a new list, so an old code never changes what its numbers mean.
+
+    Codes are random rather than counted, because Digr forgets its lists when it
+    restarts: a counted code from before would then point at a new search.
+    """
     global _last_search_results
     _last_search_results = results
+    if not results:
+        return ""
+    saved = SavedList(results, label)
+    code = next((known for known, kept in _saved_lists.items() if kept == saved), "")
+    # Taken out and put back, so a list in use again counts as the newest.
+    _saved_lists.pop(code, None)
+    code = code or _new_code()
+    _saved_lists[code] = saved
+    while len(_saved_lists) > MAX_SAVED_LISTS:
+        del _saved_lists[next(iter(_saved_lists))]
+    return code
+
+
+def get_saved_list(code: str) -> SavedList | None:
+    """The list saved under ``code``, or None."""
+    return _saved_lists.get(code.strip().lower())
+
+
+def file_state(path: Path) -> tuple[int, int] | None:
+    """The size and date that tell one version of a file from another."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return None
+    return (info.st_size, info.st_mtime_ns)
+
+
+def _as_shown(action: str, changes: list[tuple[Path, Path]]) -> tuple:
+    """Everything a preview promised: each file as it is now, and its new path.
+
+    The real folder is kept beside the path as typed, because a shortcut can be
+    pointed somewhere else and still read the same.
+    """
+    return (
+        action,
+        tuple(
+            (str(old), file_state(old), str(new), os.path.realpath(new.parent))
+            for old, new in changes
+        ),
+    )
+
+
+def save_preview(action: str, changes: list[tuple[Path, Path]]) -> str:
+    """Remember what a preview showed and return the code that approves it."""
+    code = _new_code()
+    _previews[code] = _as_shown(action, changes)
+    while len(_previews) > MAX_PREVIEWS:
+        del _previews[next(iter(_previews))]
+    return code
+
+
+def why_not_approved(code: str, action: str, changes: list[tuple[Path, Path]]) -> str:
+    """Why these changes may not go ahead, or "" when their preview was shown.
+
+    An accepted code is used up here, so one preview allows one run.
+    """
+    code = code.strip().lower()
+    if not code:
+        return "no preview code was given"
+    if code not in _previews:
+        return f"no preview is waiting with the code '{code}'"
+    if _previews[code] != _as_shown(action, changes):
+        return "the files, their new places or their names are not the ones in that preview"
+    del _previews[code]
+    return ""
+
+
+def installed_program(path: Path) -> str:
+    """The installed program's folder that ``path`` is inside, or ""."""
+    roots = [Path(folder) for folder in _PROGRAM_FOLDERS]
+    roots += [Path(os.environ[v]) for v in _PROGRAM_FOLDER_VARIABLES if os.environ.get(v)]
+    written = Path(os.path.abspath(path))
+    # A library can be a shortcut to a folder inside a program.
+    real = Path(os.path.realpath(written.parent)) / written.name
+    for full in (written, real):
+        for folder in reversed(full.parents):
+            if folder.suffix.lower() == ".app":
+                return str(folder)
+            # The folder just below one of the roots is the program's own.
+            if any(_name_key(folder.parent) == _name_key(root) for root in roots):
+                if folder != folder.parent:
+                    return str(folder)
+    return ""
 
 
 def get_last_search_results() -> list[tuple[str, str]]:
@@ -731,23 +868,189 @@ def stays_inside(subfolder: str) -> bool:
     return ":" not in subfolder and ".." not in parts and not subfolder.startswith(("/", "\\"))
 
 
-def copy_or_move(src: Path, dest_dir: Path, move: bool = False) -> Path:
-    """Copy or move a file to a destination directory, handling name collisions."""
-    dest_dir.mkdir(parents=True, exist_ok=True)
+def same_folder(first: Path, second: Path) -> bool:
+    """True when two paths are one folder on the disk, however each was typed.
+
+    Asking the disk sees through a shortcut, and through capitals and accents
+    wherever the disk itself ignores them. Comparing the text would not.
+    """
+    try:
+        one, two = os.stat(first), os.stat(second)
+    except OSError:
+        return False
+    if one.st_ino and two.st_ino:
+        return os.path.samestat(one, two)
+    # Some disks have no file numbers, which would make every folder look alike.
+    return os.path.normcase(os.path.realpath(first)) == os.path.normcase(
+        os.path.realpath(second)
+    )
+
+
+def same_contents(first: Path, second: Path) -> bool:
+    """True when both files hold exactly the same bytes.
+
+    Anything that cannot be read counts as different: that keeps both files,
+    where a wrong "same" would leave one behind.
+    """
+    try:
+        if not (os.path.isfile(first) and os.path.isfile(second)):
+            return False
+        if os.path.getsize(first) != os.path.getsize(second):
+            return False
+        with open(first, "rb") as one, open(second, "rb") as two:
+            while True:
+                chunk = one.read(1024 * 1024)
+                if chunk != two.read(1024 * 1024):
+                    return False
+                if not chunk:
+                    return True
+    except OSError:
+        return False
+
+
+@dataclass(frozen=True)
+class Place:
+    """Where one file would land, or why it is left alone.
+
+    ``target`` is the path to write, or None when the file stays where it is.
+    ``existing`` is then the file that is already there: the file itself when
+    it is in the folder already, otherwise one with the same contents.
+    """
+
+    target: Path | None
+    existing: Path | None = None
+
+
+def _name_key(path: Path) -> str:
+    """Equal for two names that most disks treat as one."""
+    return unicodedata.normalize("NFC", str(path)).casefold()
+
+
+def choose_place(
+    src: Path, dest_dir: Path, promised: dict[str, Path] | None = None
+) -> Place:
+    """Decide where ``src`` lands in ``dest_dir``, without touching the disk.
+
+    The preview and the real run both ask this, so they follow the same rules.
+    A name that is taken by a different file gets a number added; a file whose
+    exact contents are already there is left alone.
+
+    A preview passes ``promised``, one dict for the whole batch. It remembers
+    which names earlier files will have taken by then, and is added to here.
+    """
+    # A file that has gone is not "already there": let the copy report it.
+    if os.path.lexists(src) and same_folder(src.parent, dest_dir):
+        return Place(None, existing=src)
+
     dest = dest_dir / src.name
-    # lexists, not exists: a copy onto a broken shortcut would be written
-    # wherever the shortcut points, outside this folder.
-    if os.path.lexists(dest):
-        stem, suffix = dest.stem, dest.suffix
-        i = 1
-        while os.path.lexists(dest):
-            dest = dest_dir / f"{stem}_{i}{suffix}"
+    i = 1
+    while True:
+        # lexists, not exists: a copy onto a broken shortcut would be written
+        # wherever the shortcut points, outside this folder.
+        if os.path.lexists(dest):
+            holder = dest
+        else:
+            holder = (promised or {}).get(_name_key(dest))
+        if holder is None:
+            break
+        # Compared with each numbered name too, so running the same copy again
+        # does not add another one every time.
+        if same_contents(src, holder):
+            return Place(None, existing=dest)
+        dest = dest_dir / f"{src.stem}_{i}{src.suffix}"
+        i += 1
+    if promised is not None:
+        promised[_name_key(dest)] = src
+    return Place(dest)
+
+
+def copy_or_move(
+    src: Path, dest_dir: Path, move: bool = False, place: Place | None = None
+) -> Path:
+    """Copy or move a file into a folder and return where it is now.
+
+    Pass ``place`` when ``choose_place`` has already been asked. A file that is
+    to be left alone is not touched. A folder is refused: everything inside
+    would go with it, and no preview lists that.
+    """
+    if os.path.isdir(src):
+        raise IsADirectoryError("this is a folder, not a file, so it was left alone")
+    if place is None:
+        place = choose_place(src, dest_dir)
+    if place.target is None:
+        return place.existing
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    if not move:
+        _copy_whole(src, place.target)
+        return place.target
+    try:
+        os.rename(src, place.target)
+    except OSError:
+        # A rename cannot reach another drive, so the file is copied there and
+        # the original deleted once the copy is complete.
+        if os.path.lexists(place.target):
+            raise
+        if os.path.islink(src):
+            # The shortcut itself moves, not a copy of what it points to.
+            shutil.move(str(src), str(place.target))
+            return place.target
+        _copy_whole(src, place.target)
+        try:
+            os.unlink(src)
+        except OSError as e:
+            raise OSError(
+                f"copied to {place.target}, but the original could not be deleted, "
+                f"so the file is now in both places ({e})"
+            ) from e
+    return place.target
+
+
+# On the end of a copy's name until every byte is there.
+UNFINISHED = ".digr-unfinished"
+
+
+def _copy_whole(src: Path, target: Path) -> None:
+    """Copy a file so that ``target`` only ever names a complete one.
+
+    A full disk or an unplugged drive can stop a copy part way. Under the real
+    name, that half file would look like a good one.
+    """
+    # Cut short because disks limit the length of a name.
+    name = target.name[:50] + UNFINISHED
+    partial = target.with_name(name)
+    # Made here and nowhere else: one left by an earlier copy, or by another
+    # running now, is not ours to write over or to remove.
+    i = 1
+    while True:
+        try:
+            open(partial, "xb").close()
+            break
+        except FileExistsError:
+            partial = target.with_name(f"{name}-{i}")
             i += 1
-    if move:
-        shutil.move(str(src), str(dest))
-    else:
-        shutil.copy2(str(src), str(dest))
-    return dest
+    before = file_state(src)
+    try:
+        shutil.copyfile(src, partial)
+        # Saved again meanwhile, the copy is an older version or a mix of two,
+        # and a move would go on to delete the only good one.
+        if file_state(src) != before:
+            raise OSError("it changed while it was being copied, so it was left as it was")
+        # On macOS and Linux a rename replaces whatever has the name.
+        if os.path.lexists(target):
+            raise FileExistsError(f"{target.name} appeared in that folder during the copy")
+        os.rename(partial, target)
+    except BaseException:
+        try:
+            os.unlink(partial)
+        except OSError:
+            pass
+        raise
+    # Last, because a locked original makes a locked copy, which could not be
+    # renamed. The file is whole by now, so a date that won't copy is no failure.
+    try:
+        shutil.copystat(src, target)
+    except OSError:
+        pass
 
 
 def parse_result_numbers(result_numbers: str) -> list[int]:

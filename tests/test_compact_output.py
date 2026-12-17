@@ -33,6 +33,7 @@ from digr.tools.browse import (
     list_all_samples_in_folder,
 )
 from digr.tools.search import TRUNCATION_NOTE, search_samples, search_samples_by_bpm
+from tests.conftest import search_code
 
 # Windows drops a trailing space from a folder name, so a name that ends in one
 # can only exist on the other systems.
@@ -339,9 +340,11 @@ def test_showing_without_a_total_says_only_how_many():
 # ---------------------------------------------------------------------------
 
 
-async def _copy_by_number(number: int, destination: Path) -> bytes:
+async def _copy_by_number(number: int, destination: Path, code: str) -> bytes:
     """Copy result ``number`` with the real tool and return what was copied."""
-    reply = await collect_search_results(str(number), str(destination), confirm=True)
+    reply = await collect_search_results(
+        str(number), str(destination), confirm=True, search_code=code
+    )
     assert "copied 1/1" in reply.lower(), reply
     (copied,) = list(destination.iterdir())
     return copied.read_bytes()
@@ -359,7 +362,9 @@ async def _assert_every_number_is_the_file_beside_it(text: str, tmp_path_factory
     # The check is only meaningful if no two files share contents.
     assert len(set(originals.values())) == len(originals)
     for number in rebuilt:
-        copied = await _copy_by_number(number, tmp_path_factory.mktemp(f"copy_{number}"))
+        copied = await _copy_by_number(
+            number, tmp_path_factory.mktemp(f"copy_{number}"), search_code(text)
+        )
         assert copied == originals[number], f"result {number} copied a different file"
     return rebuilt
 
