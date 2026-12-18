@@ -1359,6 +1359,10 @@ def _name_it(job: FolderJob) -> str:
             return _stop(job, f"the name {job.target.name} was taken in {job.target.parent} since the preview", warning)
         return _stop(job, f"the finished copy could not be given its name ({e.strerror or e})", warning)
     job.phase = "remove"
+    # Saved at once, not at the end of the step: killed while removing, a job
+    # still saved as copying would find no hidden folder after a restart and
+    # call itself gone, with originals already removed.
+    _remember(job)
     # Only after the name: a forced quit between the two leaves the copy named
     # and in sight, with this one small file in it, never a finished copy
     # hidden with no marker to say whose it is.
