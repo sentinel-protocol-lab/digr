@@ -578,6 +578,9 @@ async def collect_samples(
     new_names: optional JSON object from a file's full path to the name it should get
     (a name without an extension keeps the file's own). leave_out: optional list of full
     paths to leave out. A name asked for that is taken is refused, never numbered.
+    Any other file whose name is taken in the destination is saved as 'name (Folder).ext',
+    after the folder it came from. A move can be undone with undo_change; copies are not
+    recorded.
     """
     dest_path, dest_error = check_destination(destination)
     if dest_error:
@@ -668,6 +671,9 @@ async def copy_samples(
     new_names: optional JSON object from a file's full path to the name it should get
     (a name without an extension keeps the file's own). leave_out: optional list of full
     paths to leave out. A name asked for that is taken is refused, never numbered.
+    Any other file whose name is taken in the destination is saved as 'name (Folder).ext',
+    after the folder it came from. A move can be undone with undo_change; copies are not
+    recorded.
     """
     paths = parse_filepaths(filepaths)
     if not paths:
@@ -782,6 +788,9 @@ async def collect_search_results(
     new_names: optional JSON object from a result number or full path to the name it should get
     (a name without an extension keeps the file's own). leave_out: optional list of result numbers or full
     paths to leave out. A name asked for that is taken is refused, never numbered.
+    Any other file whose name is taken in the destination is saved as 'name (Folder).ext',
+    after the folder it came from. A move can be undone with undo_change; copies are not
+    recorded.
     """
     names, out, choice_error = _parse_choices(new_names, leave_out)
     if choice_error:
@@ -926,6 +935,7 @@ async def rename_with_metadata(
     anything changed since, nothing is renamed and a new preview comes back.
     Prefix-only renaming needs no audio analysis. BPM/key detection requires the [audio] extras.
     A file is never renamed onto a name that is already taken: it is skipped and listed.
+    Every rename can be undone with undo_change.
 
     include_bpm and include_key default to FALSE and must be asked for. Both
     write a permanent, un-typed-back change to the user's filenames on the
@@ -1202,6 +1212,9 @@ async def sort_samples(
     new_names: optional JSON object from a file's full path to the name it should get
     (a name without an extension keeps the file's own). leave_out: optional list of full
     paths to leave out. A name asked for that is taken is refused, never numbered.
+    Any other file whose name is taken in the destination is saved as 'name (Folder).ext',
+    after the folder it came from. A move can be undone with undo_change; copies are not
+    recorded.
     """
     dest_path, dest_error = check_destination(destination)
     if dest_error:
