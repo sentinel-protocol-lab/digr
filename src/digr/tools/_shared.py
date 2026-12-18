@@ -1059,39 +1059,56 @@ def same_drive(first: Path, second: Path) -> bool:
 
 
 def _drive_root(path: Path) -> str:
-    """The top of the drive ``path`` is on, when it is one that comes and
-    goes: on a Mac under /Volumes, on Windows any drive letter or network
-    share, on Linux under /media, /run/media and /mnt. "" anywhere else."""
+    """The top of the drive ``path`` is on, on a Mac (under /Volumes) or on
+    Windows (any drive letter or network share). "" anywhere else, Linux
+    included: there the top isn't known from the path alone."""
     text = str(path)
     if ON_WINDOWS:
         drive, _ = ntpath.splitdrive(text)
         return drive + "\\" if drive else ""
     parts = Path(text).parts
-    if ON_MAC:
-        root = parts[:3] if parts[:2] == ("/", "Volumes") and len(parts) >= 3 else ()
-    elif parts[:2] == ("/", "media") and len(parts) >= 4:
-        root = parts[:4]
-    elif parts[:3] == ("/", "run", "media") and len(parts) >= 5:
-        root = parts[:5]
-    elif parts[:2] == ("/", "mnt") and len(parts) >= 3:
-        root = parts[:3]
-    else:
-        root = ()
-    return str(Path(*root)) if root else ""
+    if ON_MAC and parts[:2] == ("/", "Volumes") and len(parts) >= 3:
+        return str(Path(*parts[:3]))
+    return ""
+
+
+# Where Linux puts drives that come and go.
+_LINUX_AREAS = (("/", "run", "media"), ("/", "media"), ("/", "mnt"))
+
+
+def _linux_drive_folders(path: Path) -> list[Path]:
+    """On Linux, each folder from the drives' area down to ``path``, the area
+    itself included: the drive is mounted on one of them, at a depth that
+    depends on the system (/media/<user>/<label>, /media/<label>, /mnt)."""
+    parts = Path(str(path)).parts
+    for area in _LINUX_AREAS:
+        if parts[: len(area)] == area and len(parts) > len(area):
+            return [Path(*parts[:i]) for i in range(len(area), len(parts) + 1)]
+    return []
+
+
+def _connected(folder: Path) -> bool:
+    """A drive is there: a folder with a drive mounted on it, or a shortcut
+    (/Volumes/Macintosh HD is a shortcut to /)."""
+    return os.path.isdir(folder) and (os.path.ismount(folder) or os.path.islink(folder))
 
 
 def drive_missing(path: Path) -> bool:
     """True when the drive ``path`` was on isn't connected now. A path not on
-    a drive that comes and goes is on one that is always there."""
-    root = _drive_root(path)
-    if not root:
-        return False
+    a drive that comes and goes is on one that is always there.
+
+    A folder at the drive's place is not the drive: Linux keeps mount folders
+    made by hand or by fstab, and a Mac can leave an empty /Volumes/X after a
+    forced eject.
+    """
     if ON_WINDOWS:
-        return not os.path.isdir(root)
-    # A folder at the drive's place is not the drive: Linux keeps mount folders
-    # made by hand or by fstab, and a Mac can leave an empty /Volumes/X after
-    # a forced eject. /Volumes/Macintosh HD is a shortcut to /, and connected.
-    return not (os.path.isdir(root) and (os.path.ismount(root) or os.path.islink(root)))
+        root = _drive_root(path)
+        return bool(root) and not os.path.isdir(root)
+    if ON_MAC:
+        root = _drive_root(path)
+        return bool(root) and not _connected(Path(root))
+    folders = _linux_drive_folders(path)
+    return bool(folders) and not any(_connected(folder) for folder in folders)
 
 
 def renamed_drive_hint(path: Path) -> str:
