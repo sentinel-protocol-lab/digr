@@ -52,6 +52,7 @@ def two_drives(monkeypatch):
         return real(old, new, **options)
 
     monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr("digr.tools._shared._no_replace_call", False)  # so the stand-in above is used
 
 
 @pytest.mark.asyncio

@@ -276,6 +276,7 @@ async def test_a_failed_rename_whose_record_stays_says_so(kits, tmp_path, monkey
         raise OSError(errno.EACCES, "permission denied")
 
     monkeypatch.setattr(os, "rename", cannot_rename)
+    monkeypatch.setattr("digr.tools._shared._no_replace_call", False)  # so the stand-in above is used
     monkeypatch.setattr(folders, "finish_change", lambda *args, **details: False)
 
     reply = await preview_first(move_folder, str(kits), destination=str(tmp_path / "Drive"))
@@ -295,6 +296,7 @@ async def test_a_copy_that_cannot_be_named_whose_record_stays_says_so(kits, tmp_
         return faked(old, new, **options)
 
     monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr("digr.tools._shared._no_replace_call", False)  # so the stand-in above is used
     monkeypatch.setattr(folders, "finish_change", lambda *args, **details: False)
 
     reply = await _start(kits, tmp_path)

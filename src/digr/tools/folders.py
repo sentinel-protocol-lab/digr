@@ -50,6 +50,7 @@ from ._shared import (
     is_junk_path,
     is_leftover,
     is_plain_name,
+    rename_no_replace,
     same_drive,
     same_folder,
     save_preview,
@@ -491,9 +492,11 @@ def _rename_whole(kind: str, src: Path, target: Path, contents: Contents) -> str
         )
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        os.rename(src, target)
+        rename_no_replace(src, target)
     except OSError as e:
         warning = "" if finish_change(change_id, []) else HISTORY_STILL_LISTS
+        if isinstance(e, FileExistsError):
+            return f"NOT DONE: the name {target.name} was taken in {target.parent} since the preview. Nothing was moved." + warning
         if e.errno == errno.EXDEV:
             return (
                 "NOT DONE: this turned out to be another drive. Nothing was moved. Ask for "
@@ -1156,11 +1159,13 @@ def _name_it(job: FolderJob) -> str:
     except OSError:
         pass
     try:
-        os.rename(job.hidden, job.target)
+        rename_no_replace(job.hidden, job.target)
     except OSError as e:
         warning = ""
         if job.change_id and not finish_change(job.change_id, []):
             warning = HISTORY_STILL_LISTS
+        if isinstance(e, FileExistsError):
+            return _stop(job, f"the name {job.target.name} was taken in {job.target.parent} since the preview", warning)
         return _stop(job, f"the finished copy could not be given its name ({e.strerror or e})", warning)
     job.phase = "remove"
     return ""
@@ -1484,8 +1489,13 @@ def undo_folder(entry: dict, change: int, listing: str, when: str, confirm: bool
     if taken:
         return f"NOT DONE: {taken} since the preview. Nothing was moved; the change stays in the history."
     try:
-        os.rename(current, old)
+        rename_no_replace(current, old)
     except OSError as e:
+        if isinstance(e, FileExistsError):
+            return (
+                f"NOT DONE: the name {old.name} was taken in {old.parent} since the preview. "
+                "Nothing was moved; the change stays in the history."
+            )
         if e.errno == errno.EXDEV:
             return (
                 "NOT DONE: this turned out to be another drive. Nothing was moved. Ask for "

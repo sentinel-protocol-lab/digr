@@ -1075,6 +1075,93 @@ def drive_missing(path: Path) -> bool:
     return bool(root) and not os.path.isdir(Path(*root))
 
 
+# Asking for a rename that never replaces: macOS's renamex_np and Linux's
+# renameat2 take these flags (from <stdio.h> and <linux/fs.h>).
+_RENAME_EXCL = 0x4
+_RENAME_NOREPLACE = 0x1
+_AT_FDCWD = -100
+# What a system or drive says when it can't do a rename that never replaces.
+_CANNOT_REFUSE = {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
+_no_replace_call = None
+
+
+def _rename_excl(src: Path, dst: Path) -> bool:
+    """Rename with the system's own promise never to replace ``dst``.
+
+    Returns False when this system or drive can't make that promise, so the
+    caller falls back. Raises ``FileExistsError`` when ``dst`` is taken, and
+    ``OSError`` for anything else.
+    """
+    global _no_replace_call
+    if _no_replace_call is None:
+        _no_replace_call = _find_no_replace_call()
+    if not _no_replace_call:
+        return False
+    import ctypes
+
+    if _no_replace_call(os.fsencode(src), os.fsencode(dst)) == 0:
+        return True
+    code = ctypes.get_errno()
+    if code in _CANNOT_REFUSE:
+        return False
+    # Given EEXIST, OSError makes a FileExistsError.
+    raise OSError(code, os.strerror(code), str(src), None, str(dst))
+
+
+def _find_no_replace_call():
+    """The system's rename that never replaces, or False when it has none."""
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+    except (ImportError, OSError):
+        return False
+    if ON_MAC:
+        call = getattr(libc, "renamex_np", None)
+        if call is None:
+            return False
+        call.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+        call.restype = ctypes.c_int
+        return lambda one, two: call(one, two, _RENAME_EXCL)
+    if sys.platform.startswith("linux"):
+        call = getattr(libc, "renameat2", None)
+        if call is None:
+            return False
+        call.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        call.restype = ctypes.c_int
+        return lambda one, two: call(_AT_FDCWD, one, _AT_FDCWD, two, _RENAME_NOREPLACE)
+    return False
+
+
+def _same_entry(one: Path, two: Path) -> bool:
+    """True when both names are one file or folder: a rename that only
+    changes capitals, on a disk that ignores them."""
+    try:
+        return os.path.samestat(os.lstat(one), os.lstat(two))
+    except OSError:
+        return False
+
+
+def rename_no_replace(src: Path, dst: Path) -> None:
+    """Rename ``src`` to ``dst``, never replacing anything that has the name.
+
+    On macOS and Linux a plain rename replaces a file, or an empty folder,
+    that took the name after the last check. Here the system itself refuses,
+    where it can: a name taken at the last moment raises ``FileExistsError``.
+    Where it can't (an older system, or a drive that doesn't support it),
+    the name is checked just before the rename, as before. Windows' own
+    rename already refuses a name that is taken.
+    """
+    if ON_WINDOWS or _same_entry(src, dst):
+        os.rename(src, dst)
+        return
+    if _rename_excl(src, dst):
+        return
+    if os.path.lexists(dst):
+        raise FileExistsError(errno.EEXIST, f"{Path(dst).name} is already taken", str(dst))
+    os.rename(src, dst)
+
+
 def copy_or_move(
     src: Path, dest_dir: Path, move: bool = False, place: Place | None = None
 ) -> Path:
@@ -1100,7 +1187,7 @@ def copy_or_move(
     # in both places.
     if same_drive(src.parent, dest_dir):
         try:
-            os.rename(src, place.target)
+            rename_no_replace(src, place.target)
             return place.target
         except OSError as e:
             # The system can still say "another drive", for instance across a
@@ -1251,10 +1338,10 @@ def _copy_whole(src: Path, target: Path, force: bool | str = False) -> None:
         # and a move would go on to delete the only good one.
         if _version(src) != before:
             raise OSError("it changed while it was being copied, so it was left as it was")
-        # On macOS and Linux a rename replaces whatever has the name.
-        if os.path.lexists(target):
-            raise FileExistsError(f"{target.name} appeared in that folder during the copy")
-        os.rename(partial, target)
+        try:
+            rename_no_replace(partial, target)
+        except FileExistsError:
+            raise FileExistsError(f"{target.name} appeared in that folder during the copy") from None
         if force:
             force_folder_to_disk(target.parent, full=full)
     except BaseException:

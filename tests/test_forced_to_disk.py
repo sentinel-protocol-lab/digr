@@ -51,6 +51,7 @@ def events(monkeypatch):
     monkeypatch.setattr(_shared, "force_to_disk", force)
     monkeypatch.setattr(_shared, "force_folder_to_disk", force_folder)
     monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr("digr.tools._shared._no_replace_call", False)  # so the stand-in above is used
     monkeypatch.setattr(os, "unlink", unlink)
     return happened
 
