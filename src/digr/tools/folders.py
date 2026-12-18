@@ -55,6 +55,7 @@ from ._shared import (
     save_preview,
     why_not_approved,
 )
+from ..platform_detect import default_config_dir
 from .organize import LEFTOVERS_HEADING, PROJECTS_LINE, _name_list, _turned_down
 
 # The most folders listed inside a preview. The totals always cover everything.
@@ -78,6 +79,8 @@ class Contents:
     # (path inside, samples, other files) for each folder, the folder itself first.
     by_folder: list[tuple[str, int, int]] = field(default_factory=list)
     unreadable: list[str] = field(default_factory=list)
+    # Folders inside with another drive mounted on them. Not walked into.
+    mounts: list[str] = field(default_factory=list)
 
     @property
     def files(self) -> int:
@@ -96,8 +99,11 @@ def read_contents(folder: Path) -> Contents:
         contents.unreadable.append(str(error.filename or error))
 
     for dirpath, dirnames, filenames in os.walk(folder, onerror=unreadable):
-        dirnames.sort()
         here = Path(dirpath)
+        for name in [d for d in dirnames if os.path.ismount(here / d)]:
+            contents.mounts.append(str(here / name))
+            dirnames.remove(name)
+        dirnames.sort()
         inside = os.path.relpath(dirpath, folder)
         if inside != ".":
             contents.folders += 1
@@ -133,6 +139,13 @@ def read_contents(folder: Path) -> Contents:
         contents.by_folder.append((Path(inside).as_posix(), samples, others))
     contents.entries = tuple(sorted(entries))
     return contents
+
+
+def _mounted(contents: Contents) -> str:
+    """Why a folder with a drive mounted inside can't move: the move would
+    copy or carry off another drive's files."""
+    shown = ", ".join(contents.mounts[:3]) + (" ..." if len(contents.mounts) > 3 else "")
+    return f"it has another drive mounted inside it ({shown})"
 
 
 def human_size(size: int) -> str:
@@ -173,6 +186,21 @@ def refusal(folder: Path, target: Path) -> str:
     home = os.path.expanduser("~")
     if os.path.isabs(home) and _within(Path(home), folder):
         return "it is the home folder, or holds it"
+    # Folders the computer or Digr itself relies on. Folders inside them may
+    # move, unless they hold Digr's settings.
+    if _within(default_config_dir(), folder):
+        return "it is Digr's own settings folder, or holds it"
+    relied_on = []
+    if _shared.ON_MAC and os.path.isabs(home):
+        relied_on.append(("the Mac's Library folder", Path(home, "Library")))
+    if _shared.ON_WINDOWS:
+        # AppData first: it holds the other two, so each is named as itself.
+        if os.path.isabs(home):
+            relied_on.append(("Windows' AppData folder", Path(home, "AppData")))
+        relied_on += [(f"Windows' {v} folder", Path(os.environ[v])) for v in ("APPDATA", "LOCALAPPDATA") if os.environ.get(v)]
+    for name, place in relied_on:
+        if _within(place, folder):
+            return f"it is {name} ({place}), or holds it"
     for name, library in get_libraries().items():
         if _within(library, folder):
             return f"it is the library '{name}', or holds it"
@@ -322,8 +350,10 @@ async def move_folder(
     and the preview_code. Show it to the user. Only after they say yes, call again with
     the same arguments, confirm=true and that preview_code. If anything inside changed
     since the preview, nothing moves and a new preview comes back.
-    Never moved: a library or a folder holding one, the top of a drive, the home folder,
-    an app or a program's own folder, a shortcut, or into the folder itself. If the name
+    Never moved: a library, Digr's settings folder, the Mac's ~/Library or Windows'
+    AppData folders, or a folder holding any of them; the top of a drive, the home folder,
+    an app or a program's own folder, a shortcut, a folder with another drive mounted
+    inside it, or into the folder itself. If the name
     is taken, nothing moves: ask the user for another new_name. A folder is never merged
     or numbered. Undo with undo_change.
     To another drive it goes in steps of about 45 seconds: each reply says how far it got
@@ -387,6 +417,8 @@ async def move_folder(
         )
 
     contents = read_contents(src)
+    if contents.mounts:
+        return f"NOT DONE: {src} can't be moved, because {_mounted(contents)}. Nothing was moved."
     if contents.unreadable:
         return (
             f"NOT DONE: Digr could not read everything inside {src}, so it can't promise "
@@ -1300,6 +1332,11 @@ def undo_folder(entry: dict, change: int, listing: str, when: str, confirm: bool
             "history, so undo_change() can try again once that is cleared."
         )
     contents = read_contents(current)
+    if contents.mounts:
+        return head + (
+            f"Can't be undone now, because {_mounted(contents)}. Nothing was moved. The "
+            "change stays in the history, so undo_change() can try again once it is unmounted."
+        )
     if contents.unreadable:
         return head + (
             f"NOT DONE: Digr could not read everything inside {current}, so it can't promise "
