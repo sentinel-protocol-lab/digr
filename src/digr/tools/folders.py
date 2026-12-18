@@ -722,7 +722,10 @@ class FolderJob:
     copied_bytes: int = 0
     change_id: str = ""
     removed: int = 0
+    # Originals kept that are still in both places, with why.
     kept: list[str] = field(default_factory=list)
+    # Originals kept because there is no good copy: only in the original folder.
+    missing: list[str] = field(default_factory=list)
     # Written into the marker: a hidden folder whose marker has another value
     # was deleted, replaced or taken over by another job since the last step.
     job_id: str = field(default_factory=lambda: secrets.token_hex(8))
@@ -761,6 +764,7 @@ def _saved(job: FolderJob) -> dict:
         "change_id": job.change_id,
         "removed": job.removed,
         "kept": job.kept,
+        "missing": job.missing,
         "job": job.job_id,
     }
 
@@ -787,6 +791,7 @@ def _from_saved(data: dict) -> FolderJob | None:
             change_id=str(data["change_id"]),
             removed=int(data["removed"]),
             kept=[k for k in data["kept"] if isinstance(k, str)],
+            missing=[m for m in data.get("missing", []) if isinstance(m, str)],
             job_id=str(data["job"]),
         )
     except (KeyError, TypeError, ValueError, AttributeError, IndexError):
@@ -1346,6 +1351,10 @@ def _name_it(job: FolderJob) -> str:
 def _remove_step(job: FolderJob, start: float) -> str:
     """Remove the originals that were copied. Returns a reply when the step's
     time is up, or "" when they are all dealt with."""
+    # Swapped for a shortcut since it was named, every "copy" in it could be
+    # the original itself.
+    if os.path.islink(job.target):
+        return _refused_now(job, f"the folder at {job.target} is now a shortcut")
     try:
         # The new name, forced to the drive before any original goes. Asked at
         # every removal step, so one the drive didn't confirm is asked again.
@@ -1373,8 +1382,12 @@ def _remove_step(job: FolderJob, start: float) -> str:
             continue
         # Looked at on the drive, not taken from what Digr remembers copying.
         copy = job.target / relative
+        if kind != "finder" and _is_itself(copy, original):
+            # A folder in the copy swapped for a shortcut back to the original's.
+            job.missing.append(f"{original}: its copy at {copy} is the original itself, so it was kept")
+            continue
         if kind != "finder" and not _copy_matches(copy, kind, copied):
-            job.kept.append(f"{original}: its copy at {copy} is missing or different, so the original was kept")
+            job.missing.append(f"{original}: its copy at {copy} is missing or different, so the original was kept")
             continue
         try:
             os.unlink(original)
@@ -1386,32 +1399,58 @@ def _remove_step(job: FolderJob, start: float) -> str:
     return ""
 
 
-def _remove_finder_files(folder: Path) -> None:
-    """Remove Finder's own files, whatever their version, so the folders they
-    kept from being empty can go too."""
-    for dirpath, _dirnames, filenames in os.walk(folder):
-        path = Path(dirpath, FINDER_FILE)
-        if FINDER_FILE in filenames and not os.path.islink(path):
+def _is_itself(copy: Path, original: Path) -> bool:
+    """True when ``copy`` is the very entry ``original`` is, reached another
+    way. Each is looked at as itself, so two shortcuts that point to one
+    place are still two."""
+    try:
+        return os.path.samestat(os.lstat(copy), os.lstat(original))
+    except OSError:
+        return False
+
+
+def _clean_up(folder: Path) -> list[str]:
+    """Remove the folders inside ``folder``, and ``folder`` itself, that are
+    left empty, deepest first. Finder's own file goes only where it is all
+    that is left: in a folder that keeps other files it holds that folder's
+    view settings. A drive mounted inside is never walked into or touched.
+    Returns what is still there, besides folders and Finder's files."""
+    found: list[Path] = []
+    left: list[str] = []
+    for dirpath, dirnames, _filenames in os.walk(folder):
+        here = Path(dirpath)
+        found.append(here)
+        for name in list(dirnames):
+            if os.path.ismount(here / name):
+                dirnames.remove(name)
+                left.append(str(here / name))
+    # Walked from the top, so every folder comes before what is inside it.
+    for here in reversed(found):
+        try:
+            names = os.listdir(here)
+        except OSError:
+            continue
+        if names == [FINDER_FILE] and not os.path.islink(here / FINDER_FILE):
             try:
-                os.unlink(path)
+                os.unlink(here / FINDER_FILE)
+            except OSError:
+                continue
+            names = []
+        if not names:
+            try:
+                os.rmdir(here)
             except OSError:
                 pass
-
-
-def _remove_empty_folders(folder: Path) -> list[str]:
-    """Remove the folders left empty, deepest first. Returns what is still there."""
-    for dirpath, _dirnames, _filenames in sorted(
-        os.walk(folder), key=lambda walked: walked[0].count(os.sep), reverse=True
-    ):
+    for here in found:
         try:
-            os.rmdir(dirpath)
+            names = sorted(os.listdir(here))
         except OSError:
-            pass
-    left = []
-    for dirpath, dirnames, filenames in os.walk(folder):
-        # A shortcut to a folder is listed with the folders, never walked into.
-        left += [str(Path(dirpath, name)) for name in filenames]
-        left += [str(Path(dirpath, name)) for name in dirnames if os.path.islink(Path(dirpath, name))]
+            continue
+        # A shortcut to a folder is listed with the files, never walked into.
+        left += [
+            str(here / name) for name in names
+            if name != FINDER_FILE and (os.path.islink(here / name) or not os.path.isdir(here / name))
+        ]
     return left
 
 
@@ -1506,11 +1545,9 @@ def _step(job: FolderJob, start: float) -> str:
         return stopped
     _jobs.pop(job.code, None)
 
-    if os.path.isdir(job.src):
-        # Finder may have written one since the list was made.
-        _remove_finder_files(job.src)
-    left = _remove_empty_folders(job.src) if os.path.isdir(job.src) else []
-    kept = set(job.kept)
+    # Finder may have written its file in the original since the list was made.
+    left = _clean_up(job.src) if os.path.isdir(job.src) and not os.path.islink(job.src) else []
+    kept = set(job.kept + job.missing)
     added = [path for path in left if not any(note.startswith(path + ":") for note in kept)]
     if job.undo_of:
         saved = finish_change(job.undo_of, [])
@@ -1518,7 +1555,14 @@ def _step(job: FolderJob, start: float) -> str:
     else:
         saved = finish_change(job.change_id, [(job.src, job.target)], files=job.files)
         done = "Renamed the folder" if job.kind == FOLDER_RENAME else "Moved the folder"
+    if job.missing:
+        done += f", except {len(job.missing):,} file(s) kept in the original:"
     text = f"{done} {job.src}\n   to {job.target}\n({job.to_copy:,} file(s) copied.)\n"
+    text += _name_list(
+        "Kept in the original folder: their copy on the other drive is missing, so they "
+        "are only here",
+        job.missing,
+    )
     text += _name_list(
         "Now in both places: copied, but the original could not be removed", job.kept
     )
@@ -1600,9 +1644,7 @@ def _cancel(src: Path, target: Path, confirm: bool, preview_code: str) -> str:
         (hidden / MARKER).unlink()
     except OSError:
         pass
-    if os.path.isdir(hidden):
-        _remove_finder_files(hidden)
-    left = _remove_empty_folders(hidden) if os.path.isdir(hidden) else []
+    left = _clean_up(hidden) if os.path.isdir(hidden) and not os.path.islink(hidden) else []
     text = f"Removed Digr's unfinished copy of {src}. The original was not touched.\n"
     return text + _name_list(f"Not written by Digr, so left in {hidden}", left) + skipped
 
