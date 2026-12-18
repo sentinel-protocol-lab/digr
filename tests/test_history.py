@@ -138,7 +138,7 @@ def test_the_history_is_never_half_written(monkeypatch):
         begin_change(FILE_RENAME, [("/a/two.wav", "/a/p_two.wav")])
 
     assert history_path().read_text() == before
-    assert [p.name for p in history_path().parent.iterdir()] == [history_path().name]
+    assert sorted(p.name for p in history_path().parent.iterdir()) == sorted([history_path().name, "rename_history.lock"])
 
 
 def test_a_line_that_is_not_a_change_is_kept_when_the_history_is_rewritten():

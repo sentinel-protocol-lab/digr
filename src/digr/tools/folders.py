@@ -734,7 +734,7 @@ def _remember(job: FolderJob) -> None:
         del _jobs[next(iter(_jobs))]
     try:
         dropped = _rename_log.save_folder_job(job.code, _saved(job), MAX_JOBS)
-    except OSError:
+    except (OSError, HistoryError):
         # Carrying on still works until Digr restarts; a new preview reuses the copy after.
         return
     for code in dropped:
@@ -746,7 +746,7 @@ def _drop(code: str) -> None:
     _jobs.pop(code, None)
     try:
         _rename_log.forget_folder_job(code)
-    except OSError:
+    except (OSError, HistoryError):
         pass
 
 

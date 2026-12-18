@@ -32,8 +32,19 @@ import hashlib
 import json
 import os
 import secrets
+import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Windows has no fcntl
+    fcntl = None
+try:
+    import msvcrt
+except ImportError:  # only Windows has msvcrt
+    msvcrt = None
 
 from ..platform_detect import default_config_dir
 from . import _shared
@@ -63,6 +74,65 @@ def history_path() -> Path:
     """Where the history lives. Resolved per call, never cached, because
     ``DIGR_CONFIG_DIR`` is read at call time and the test suite repoints it."""
     return default_config_dir() / HISTORY_FILENAME
+
+
+# Held by whichever Digr is changing the history or the store of unfinished
+# folder moves. Claude Desktop's Digr and Claude Code's Digr share the settings
+# folder, and two read-change-writes at once would lose one of the changes.
+LOCK_FILENAME = "rename_history.lock"
+# How long to wait for the other Digr to finish writing, in seconds. A write
+# takes a fraction of a second, so a longer wait means something is stuck.
+LOCK_SECONDS = 5.0
+
+
+def _try_lock(fd: int) -> bool:
+    """Take the lock if it is free. Returns False when another holds it."""
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        elif msvcrt is not None:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+    except OSError:
+        # Held by someone else: flock says "would block", Windows says "denied".
+        return False
+    return True
+
+
+def _unlock(fd: int) -> None:
+    try:
+        if fcntl is not None:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        elif msvcrt is not None:
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    except OSError:
+        pass
+
+
+@contextmanager
+def _one_writer():
+    """Hold the lock while the history or the store is read, changed and
+    written back. Raises ``HistoryError`` when the lock can't be had: the
+    caller then changes nothing, as for any history it can't write."""
+    path = default_config_dir() / LOCK_FILENAME
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o644)
+    except OSError as e:
+        raise HistoryError(f"the undo history's lock at {path} could not be opened ({e})") from e
+    try:
+        deadline = time.monotonic() + LOCK_SECONDS
+        while not _try_lock(fd):
+            if time.monotonic() >= deadline:
+                raise HistoryError("the undo history is busy (another Digr is writing it)")
+            time.sleep(0.05)
+        try:
+            yield
+        finally:
+            _unlock(fd)
+    finally:
+        os.close(fd)
 
 
 def _old_id(line: str) -> str:
@@ -191,6 +261,11 @@ def begin_change(kind: str, pairs, **details) -> str:
     ``HistoryError`` when the history cannot be read or written: the caller
     then changes nothing.
     """
+    with _one_writer():
+        return _begin(kind, pairs, details)
+
+
+def _begin(kind: str, pairs, details: dict) -> str:
     items = _load()
     taken = {item["id"] for item in items if isinstance(item, dict)}
     change_id = ""
@@ -220,6 +295,14 @@ def finish_change(change_id: str, done, **details) -> bool:
     kept with it. Returns whether the history was saved; when it was not, the
     caller says so, and undo still checks every file on the disk.
     """
+    try:
+        with _one_writer():
+            return _finish(change_id, done, details)
+    except HistoryError:
+        return False
+
+
+def _finish(change_id: str, done, details: dict) -> bool:
     try:
         items = _load()
     except HistoryError:
@@ -274,21 +357,24 @@ def save_folder_job(code: str, job: dict, keep: int) -> list[str]:
 
     One job is read, changed and written at a time: two Digrs (Claude Desktop's
     and Claude Code's) share this folder, and neither may write the other's
-    jobs away.
+    jobs away. Raises ``HistoryError`` when the other is still writing after
+    ``LOCK_SECONDS``, and ``OSError`` when the store can't be written.
     """
-    jobs = saved_folder_jobs()
-    jobs.pop(code, None)
-    jobs[code] = job
-    dropped = list(jobs)[: max(0, len(jobs) - keep)]
-    for old in dropped:
-        del jobs[old]
-    _replace_file(folder_jobs_path(), json.dumps(jobs))
+    with _one_writer():
+        jobs = saved_folder_jobs()
+        jobs.pop(code, None)
+        jobs[code] = job
+        dropped = list(jobs)[: max(0, len(jobs) - keep)]
+        for old in dropped:
+            del jobs[old]
+        _replace_file(folder_jobs_path(), json.dumps(jobs))
     return dropped
 
 
 def forget_folder_job(code: str) -> None:
     """Remove a job that finished, stopped or was cancelled."""
-    jobs = saved_folder_jobs()
-    if code in jobs:
-        del jobs[code]
-        _replace_file(folder_jobs_path(), json.dumps(jobs))
+    with _one_writer():
+        jobs = saved_folder_jobs()
+        if code in jobs:
+            del jobs[code]
+            _replace_file(folder_jobs_path(), json.dumps(jobs))
