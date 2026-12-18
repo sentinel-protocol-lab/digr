@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from digr.tools import _rename_log, organize
+from digr.tools import _rename_log, _shared, organize
 from digr.tools._shared import copy_or_move, set_libraries
 from digr.tools.organize import (
     collect_search_results,
@@ -170,18 +170,21 @@ def test_a_half_made_copy_never_has_the_real_name(library, tmp_path, monkeypatch
     monkeypatch.setattr(shutil, "copyfile", watch)
     copy_or_move(library / "snare.wav", tmp_path / "dest")
 
-    assert seen == ["snare.wav.digr-unfinished"]
+    (name,) = seen
+    assert name.startswith(".digr-") and len(name) == 12
 
 
-def test_an_unfinished_copy_from_before_is_not_touched(library, tmp_path):
+def test_an_unfinished_copy_from_before_is_not_touched(library, tmp_path, monkeypatch):
     """It could be another copy that is still running."""
-    _write(tmp_path / "dest" / "snare.wav.digr-unfinished", "EARLIER")
+    _write(tmp_path / "dest" / ".digr-before", "EARLIER")
+    names = iter([".digr-before", ".digr-mine00"])
+    monkeypatch.setattr(_shared, "_temp_name", lambda: next(names))
 
     copy_or_move(library / "snare.wav", tmp_path / "dest")
 
     assert _snapshot(tmp_path / "dest") == {
         "snare.wav": "SNARE",
-        "snare.wav.digr-unfinished": "EARLIER",
+        ".digr-before": "EARLIER",
     }
 
 

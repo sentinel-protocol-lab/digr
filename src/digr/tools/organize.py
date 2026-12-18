@@ -25,6 +25,7 @@ from ._rename_log import (
     begin_change,
     finish_change,
 )
+from . import _shared
 from ._shared import (
     Place,
     audio_warming_message,
@@ -36,9 +37,12 @@ from ._shared import (
     get_saved_list,
     identify_library,
     installed_program,
+    is_leftover,
     is_plain_name,
     parse_filepaths,
     parse_result_numbers,
+    same_drive,
+    same_folder,
     save_preview,
     search_all_libraries,
     set_last_search_results,
@@ -49,6 +53,8 @@ from ._shared import (
 
 # Why a file is passed over when it is not the version the preview showed.
 _CHANGED = "it changed after the preview, so it was left as it was"
+# Why a file is passed over when it has gone since the preview.
+_GONE = "no longer there; moved, renamed or deleted after the preview"
 
 # The most file names written out in one list at the end of a message. The
 # list's heading always gives the full number.
@@ -217,7 +223,10 @@ def _check_still_as_planned(src: Path, place: Place, state: tuple[int, int] | No
             f"{place.target.name} appeared in that folder after the preview, "
             "so this file was left where it was"
         )
-    if file_state(src) != state:
+    now = file_state(src)
+    if now is None:
+        raise FileNotFoundError(_GONE)
+    if now != state:
         raise ValueError(_CHANGED)
 
 
@@ -322,6 +331,79 @@ def _approval_lines(action: str, changes: list[tuple[Path, Path]], doing: str = 
     )
 
 
+# Windows refuses a path this long unless long paths have been switched on.
+WINDOWS_PATH_LIMIT = 260
+
+# Said before every move or rename of files a project could be using.
+PROJECTS_LINE = (
+    "Projects that use {these} may not find {them} after the {change}: the "
+    "project still looks in the old place."
+)
+
+
+def _left_alone_line(plan: _Outcome) -> str:
+    """Under a preview's heading: how many listed files will not go anywhere."""
+    left = len(plan.jobs) - plan.done
+    return f"   ({left} more will be left alone, as marked below)\n" if left else ""
+
+
+def _relative_shortcut(path: Path) -> bool:
+    """True for a shortcut that points to a place relative to its own folder."""
+    try:
+        return os.path.islink(path) and not os.path.isabs(os.readlink(path))
+    except OSError:
+        return False
+
+
+def _warnings(plan: _Outcome, move: bool) -> str:
+    """What a copy or move preview must point out before the go-ahead."""
+    changes = plan.changes
+    text = ""
+
+    leftovers = sorted(
+        str(folder / name)
+        for folder in {target.parent for _, target in changes}
+        if os.path.isdir(folder)
+        for name in os.listdir(folder)
+        if is_leftover(name)
+    )
+    if leftovers:
+        text += _name_list(
+            "Unfinished copies found in the destination, probably left when Digr was "
+            "stopped part way. Digr never deletes them; they can be deleted by hand",
+            leftovers,
+        )
+
+    if _shared.ON_WINDOWS:
+        long_paths = [str(t) for _, t in changes if len(str(t)) >= WINDOWS_PATH_LIMIT]
+        text += _name_list(
+            f"WARNING: these paths would be {WINDOWS_PATH_LIMIT} characters or longer, "
+            "which Windows may refuse. A shorter destination folder avoids it",
+            long_paths,
+        )
+
+    if move:
+        shortcuts = [
+            str(src) for src, target in changes
+            if _relative_shortcut(src) and not same_folder(src.parent, target.parent)
+        ]
+        text += _name_list(
+            "WARNING: these shortcuts point to a place relative to their own folder, "
+            "so after the move they will point nowhere",
+            shortcuts,
+        )
+
+    if _shared.ON_MAC and (
+        not move or any(not same_drive(src.parent, t.parent) for src, t in changes)
+    ):
+        where = "the copies" if not move else "files moved to another drive"
+        text += f"\nNote: Finder tags and comments won't come along to {where}.\n"
+
+    if move:
+        text += "\n" + PROJECTS_LINE.format(these="these files", them="them", change="move") + "\n"
+    return text
+
+
 def _what_next(plan: _Outcome, move: bool) -> str:
     """How a preview ends: ask for the go-ahead, or say there is nothing to do."""
     verb = "move" if move else "copy"
@@ -329,9 +411,10 @@ def _what_next(plan: _Outcome, move: bool) -> str:
         return f"\nNothing to {verb}."
     if not plan.done:
         return f"\nNothing to {verb}: the files are already there."
+    warnings = _warnings(plan, move)
     if not move:
-        return "\nACTION REQUIRED: Call again with confirm=true to execute this copy."
-    return _approval_lines("move", plan.changes) + (
+        return warnings + "\nACTION REQUIRED: Call again with confirm=true to execute this copy."
+    return warnings + _approval_lines("move", plan.changes) + (
         "them.\nWARNING: This will PERMANENTLY MOVE files -- originals will be deleted!"
     )
 
@@ -388,8 +471,8 @@ async def collect_samples(
 
     plan, stop = _approve(jobs, move, confirm, preview_code)
     if not confirm or stop:
-        result = stop + f"PREVIEW -- {action} {len(matches)} samples to:\n"
-        result += f"   {dest_path}\n"
+        result = stop + f"PREVIEW -- {action} {plan.done} samples to:\n"
+        result += f"   {dest_path}\n" + _left_alone_line(plan)
         if flatten:
             result += "   (flatten: all files into one folder)\n"
         if move:
@@ -455,7 +538,8 @@ async def copy_samples(
     missing: list[str] = []
     folders: list[str] = []
     for filepath in paths:
-        src = Path(filepath)
+        # In full, so the preview never shows a folder as "./".
+        src = Path(filepath).absolute()
         if not src.exists():
             missing.append(filepath)
             continue
@@ -486,8 +570,8 @@ async def copy_samples(
 
     plan, stop = _approve(jobs, move, confirm, preview_code)
     if not confirm or stop:
-        result = stop + f"PREVIEW -- {action} {len(file_info)} file(s) to:\n"
-        result += f"   {dest_path}\n\n"
+        result = stop + f"PREVIEW -- {action} {plan.done} file(s) to:\n"
+        result += f"   {dest_path}\n" + _left_alone_line(plan) + "\n"
         if move:
             result += _move_list(plan, dest_path, range(1, len(file_info) + 1))
         else:
@@ -591,14 +675,19 @@ async def collect_search_results(
         numbers = ", ".join(str(n) for n in invalid)
         repeat_note = f"\nInvalid result numbers (skipped): {numbers}\n" + repeat_note
     # The list can be older than the folder it describes.
-    gone = [f"{number}. {Path(p).name}" for p, _, number in selected if not os.path.isfile(p)]
+    gone = [
+        (f"{number}. {Path(p).name}", "a broken shortcut: what it points to is gone"
+         if os.path.islink(p) else "no longer there")
+        for p, _, number in selected
+        if not os.path.isfile(p)
+    ]
     selected = [entry for entry in selected if os.path.isfile(entry[0])]
     jobs = [_Job(Path(path), dest_path) for path, _, _ in selected]
 
     plan, stop = _approve(jobs, move, confirm, preview_code)
     if not confirm or stop:
-        result = stop + f"PREVIEW -- {action} {len(selected)} file(s) to:\n"
-        result += f"   {dest_path}\n{source}\n"
+        result = stop + f"PREVIEW -- {action} {plan.done} file(s) to:\n"
+        result += f"   {dest_path}\n" + _left_alone_line(plan) + f"{source}\n"
         if move:
             result += _move_list(plan, dest_path, [number for _, _, number in selected])
         else:
@@ -606,14 +695,20 @@ async def collect_search_results(
             for (path, library_name, number), place in zip(selected, plan.places):
                 name = f"{Path(path).name} ({library_name})"
                 result += f"  {number}. {name}{_mark(Path(path), place)}\n"
-        result += _name_list("No longer there, so they will be skipped", gone)
+        result += _name_list(
+            "No longer there, so they will be skipped",
+            [name for name, why in gone if why == "no longer there"],
+        ) + _name_list(
+            "Broken shortcuts (what they point to is gone), so they will be skipped",
+            [name for name, why in gone if why != "no longer there"],
+        )
         return result + repeat_note + _what_next(plan, move)
 
     # Execute mode
     outcome = _transfer(jobs, move, plan)
     if outcome.refused:
         return outcome.refused
-    outcome.errors += [f"{name}: no longer there" for name in gone]
+    outcome.errors += [f"{name}: {why}" for name, why in gone]
 
     action_past = "moved" if move else "copied"
     total = len(selected) + len(gone)
@@ -838,6 +933,7 @@ async def rename_with_metadata(
             result += repeat_note + "\n"
         if not changes:
             return result + "Nothing to rename."
+        result += PROJECTS_LINE.format(these="these files", them="them", change="rename") + "\n\n"
         result += _approval_lines("rename", changes).lstrip("\n") + f"these {len(changes)} files."
         result += "\nThis will modify filenames permanently."
         return result
@@ -871,7 +967,11 @@ async def rename_with_metadata(
         if os.path.lexists(new):
             not_renamed.append(f"{old.name}: {new.name} already exists")
             continue
-        if file_state(old) != states[old]:
+        now = file_state(old)
+        if now is None:
+            not_renamed.append(f"{old.name}: {_GONE}")
+            continue
+        if now != states[old]:
             not_renamed.append(f"{old.name}: {_CHANGED}")
             continue
         try:
@@ -979,7 +1079,8 @@ async def sort_samples(
 
     plan, stop = _approve(jobs, move, confirm, preview_code)
     if not confirm or stop:
-        result = stop + f"PREVIEW -- Sort {len(matches)} samples into {dest_path}:\n\n"
+        result = stop + f"PREVIEW -- Sort {plan.done} samples into {dest_path}:\n"
+        result += _left_alone_line(plan) + "\n"
         for cat, files in sorted_files.items():
             if not files:
                 continue

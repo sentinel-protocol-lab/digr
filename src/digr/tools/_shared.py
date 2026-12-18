@@ -1,10 +1,12 @@
 """Shared utilities for all tools: search engine, file helpers, state cache."""
 
+import errno
 import heapq
 import json
 import os
 import secrets
 import shutil
+import string
 import sys
 import threading
 import time
@@ -12,6 +14,11 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
+
+try:
+    import fcntl
+except ImportError:  # Windows has no fcntl
+    fcntl = None
 
 from ._query import (
     BpmTarget,
@@ -964,6 +971,32 @@ def choose_place(
     return Place(dest)
 
 
+# Read where it is checked, so tests can stand in for another system.
+ON_WINDOWS = os.name == "nt"
+ON_MAC = sys.platform == "darwin"
+
+
+def same_drive(first: Path, second: Path) -> bool:
+    """True when both paths are on one drive.
+
+    A path that does not exist yet is judged by the nearest folder above it
+    that does, so a destination can be asked about before it is made.
+    """
+
+    def drive(path: Path) -> int | None:
+        path = Path(os.path.abspath(path))
+        while True:
+            try:
+                return os.stat(path).st_dev
+            except OSError:
+                if path.parent == path:
+                    return None
+                path = path.parent
+
+    one, two = drive(first), drive(second)
+    return one is not None and one == two
+
+
 def copy_or_move(
     src: Path, dest_dir: Path, move: bool = False, place: Place | None = None
 ) -> Path:
@@ -983,63 +1016,123 @@ def copy_or_move(
     if not move:
         _copy_whole(src, place.target)
         return place.target
-    try:
-        os.rename(src, place.target)
-    except OSError:
-        # A rename cannot reach another drive, so the file is copied there and
-        # the original deleted once the copy is complete.
-        if os.path.lexists(place.target):
-            raise
-        if os.path.islink(src):
-            # The shortcut itself moves, not a copy of what it points to.
-            shutil.move(str(src), str(place.target))
-            return place.target
-        _copy_whole(src, place.target)
+    # Copying and deleting is only for a file really going to another drive.
+    # On the same drive a failed rename means the file can't be moved (locked,
+    # or in a folder that can't be changed); copying it then would leave it
+    # in both places.
+    if same_drive(src.parent, dest_dir):
         try:
-            os.unlink(src)
+            os.rename(src, place.target)
+            return place.target
         except OSError as e:
-            raise OSError(
-                f"copied to {place.target}, but the original could not be deleted, "
-                f"so the file is now in both places ({e})"
-            ) from e
+            # The system can still say "another drive", for instance across a
+            # mounted folder that looks like part of this one.
+            if e.errno != errno.EXDEV:
+                if isinstance(e, FileExistsError):
+                    raise
+                raise OSError(
+                    f"it could not be moved, so it stayed where it was ({e.strerror or e})"
+                ) from e
+    if os.path.lexists(place.target):
+        raise FileExistsError(f"{place.target.name} appeared in that folder")
+    if os.path.islink(src):
+        # The shortcut itself moves, not a copy of what it points to.
+        os.symlink(os.readlink(src), place.target)
+    else:
+        _copy_whole(src, place.target, force=True)
+    try:
+        os.unlink(src)
+    except OSError as e:
+        raise OSError(
+            f"copied to {place.target}, but the original could not be deleted, "
+            f"so the file is now in both places ({e.strerror or e})"
+        ) from e
     return place.target
 
 
-# On the end of a copy's name until every byte is there.
-UNFINISHED = ".digr-unfinished"
+# The start of every temporary name Digr writes. A forced quit can leave one
+# behind; previews of that folder point them out, and Digr never deletes them.
+TEMP_PREFIX = ".digr-"
+_TEMP_LETTERS = string.ascii_lowercase + string.digits
 
 
-def _copy_whole(src: Path, target: Path) -> None:
+def _temp_name() -> str:
+    """A short temporary name, always 12 characters, whatever the real name is.
+
+    A name built from the real one made long paths longer still, past what
+    Windows allows.
+    """
+    return TEMP_PREFIX + "".join(secrets.choice(_TEMP_LETTERS) for _ in range(6))
+
+
+def is_leftover(name: str) -> bool:
+    """True for a temporary file Digr was writing when it was stopped."""
+    return name.startswith(TEMP_PREFIX) or ".digr-unfinished" in name
+
+
+def _version(path: Path) -> tuple[int, int] | None:
+    """The size and date of what a copy reads: through a shortcut, its target."""
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return (info.st_size, info.st_mtime_ns)
+
+
+def force_to_disk(path: Path) -> None:
+    """Make sure a file's contents are on the drive, not only on their way.
+
+    Without this, a drive pulled out just after a move can lose the copy after
+    the original is already deleted. On a Mac only the full flush reaches the
+    drive itself.
+    """
+    fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
+    try:
+        full = getattr(fcntl, "F_FULLFSYNC", None)
+        if full is not None:
+            try:
+                fcntl.fcntl(fd, full)
+                return
+            except OSError:
+                pass
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _copy_whole(src: Path, target: Path, force: bool = False) -> None:
     """Copy a file so that ``target`` only ever names a complete one.
 
     A full disk or an unplugged drive can stop a copy part way. Under the real
-    name, that half file would look like a good one.
+    name, that half file would look like a good one. ``force`` makes sure the
+    copy is on the drive before returning, for a move that deletes the
+    original next.
     """
-    # Cut short because disks limit the length of a name.
-    name = target.name[:50] + UNFINISHED
-    partial = target.with_name(name)
     # Made here and nowhere else: one left by an earlier copy, or by another
     # running now, is not ours to write over or to remove.
-    i = 1
     while True:
+        partial = target.with_name(_temp_name())
         try:
             open(partial, "xb").close()
             break
         except FileExistsError:
-            partial = target.with_name(f"{name}-{i}")
-            i += 1
-    before = file_state(src)
+            continue
+    before = _version(src)
     try:
         shutil.copyfile(src, partial)
+        if force:
+            force_to_disk(partial)
         # Saved again meanwhile, the copy is an older version or a mix of two,
         # and a move would go on to delete the only good one.
-        if file_state(src) != before:
+        if _version(src) != before:
             raise OSError("it changed while it was being copied, so it was left as it was")
         # On macOS and Linux a rename replaces whatever has the name.
         if os.path.lexists(target):
             raise FileExistsError(f"{target.name} appeared in that folder during the copy")
         os.rename(partial, target)
     except BaseException:
+        # Also when Digr is being stopped. A clean-up that fails must not hide
+        # the reason the copy stopped, so its own error is dropped.
         try:
             os.unlink(partial)
         except OSError:
