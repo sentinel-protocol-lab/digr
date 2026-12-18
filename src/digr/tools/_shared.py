@@ -1201,10 +1201,13 @@ def rename_no_replace(src: Path, dst: Path) -> None:
     that took the name after the last check. Here the system itself refuses,
     where it can: a name taken at the last moment raises ``FileExistsError``.
     Where it can't (an older system, or a drive that doesn't support it),
-    the name is checked just before the rename, as before. Windows' own
-    rename already refuses a name that is taken.
+    the name is checked just before the rename, as before. On Windows the
+    name is checked first too: Windows' own rename lets one hard link of a
+    file be renamed onto another without a word.
     """
     if ON_WINDOWS:
+        if os.path.lexists(dst) and not _same_entry(src, dst):
+            raise FileExistsError(errno.EEXIST, f"{Path(dst).name} is already taken", str(dst))
         os.rename(src, dst)
         return
     if _same_entry(src, dst):

@@ -6,6 +6,7 @@ Everything here is made up, in temporary folders.
 """
 
 import json
+import sys
 
 import pytest
 
@@ -120,6 +121,7 @@ def test_a_folder_name_is_made_safe_and_short(tmp_path):
     assert not long.endswith(" ")
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows can't make a folder named with ? or *")
 def test_a_clash_from_a_folder_with_odd_characters_gets_a_safe_name(tmp_path):
     src = _write(tmp_path / "Kit?*" / "kick.wav", "TWO")
     _write(tmp_path / "dest" / "kick.wav", "ONE")

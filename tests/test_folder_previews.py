@@ -35,7 +35,7 @@ def _blocks(monkeypatch, size):
     class Stats:
         f_frsize = size
 
-    monkeypatch.setattr(os, "statvfs", lambda path: Stats)
+    monkeypatch.setattr(os, "statvfs", lambda path: Stats, raising=False)  # Windows has none
 
 
 # ---------------------------------------------------------------------------
@@ -65,7 +65,7 @@ async def test_a_drive_that_will_not_say_its_block_size_counts_4096_bytes(kits, 
     def cannot_say(path):
         raise OSError("not supported")
 
-    monkeypatch.setattr(os, "statvfs", cannot_say)
+    monkeypatch.setattr(os, "statvfs", cannot_say, raising=False)  # Windows has none
     _free(monkeypatch, 10_000)
 
     preview = await move_folder(str(kits), destination=str(_drive(tmp_path)))

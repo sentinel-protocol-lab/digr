@@ -4,6 +4,7 @@ goes up and straight back into the folder being moved.
 """
 
 import os
+import sys
 import time
 
 import pytest
@@ -43,6 +44,7 @@ def test_renaming_one_hard_link_onto_another_of_the_same_file_is_refused(tmp_pat
     assert first.read_text() == "KICK" and second.read_text() == "KICK"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows disks don't tell capitals apart")
 def test_a_rename_that_leaves_the_old_name_in_place_is_refused(tmp_path, monkeypatch):
     # Only on a disk that tells capitals apart can two hard links differ in
     # capitals alone; stood in for here.
