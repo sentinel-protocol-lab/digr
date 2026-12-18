@@ -1,25 +1,37 @@
-"""The rename history that makes ``rename_with_metadata`` reversible.
+"""The history that makes every move and rename Digr performs reversible.
 
-A rename that is wrong but undoable is a nuisance. A rename that is wrong and
-permanent is data loss -- and every rename Digr performed used to be the second
-kind, including the prefix-only ones that involve no detection at all. Prefix
-500 files with a typo and it was a manual repair job.
+A change that is wrong but undoable is a nuisance. A change that is wrong and
+permanent is data loss. Prefix 500 files with a typo, or move a folder of kits
+to the wrong drive, and without this it is a manual repair job.
 
-The log lives in the CONFIG DIR, not beside the samples. That directory is
+The history lives in the CONFIG DIR, not beside the samples. That directory is
 already the only place Digr writes outside a destination folder, and
 ``DIGR_CONFIG_DIR`` isolates it for tests. Writing it next to the user's audio
 would litter their library and would not survive moving the files.
 
-One JSON object per line, one line per BATCH -- a batch being everything a
-single confirmed ``rename_with_metadata`` call renamed. Batches are the unit of
-undo because they are the unit the user actually thinks in: "put back what that
-last call did".
+One JSON object per line, one line per CHANGE -- a change being everything one
+confirmed call renamed or moved. Changes are the unit of undo because they are
+the unit the user thinks in: "put back what that call did". Each line has:
 
-Stdlib only, so the free path can import it. Undo must never need the audio
-extra -- see ``undo_rename``, which is deliberately free.
+- ``id``: a short code of its own, so an undo preview approves one change and
+  never another that has since taken its place in the list;
+- ``kind``: one of ``KINDS``;
+- ``timestamp``;
+- ``renames``: each ``{"from": ..., "to": ...}`` pair. The key keeps the name it
+  had when only renames were recorded, so history written by an older Digr
+  still reads (and lines without a kind or id read as file renames).
+
+A change is written BEFORE anything on disk is touched, and updated with what
+really happened afterwards. If it cannot be written, nothing is changed: a move
+or rename without its undo record is exactly the permanent kind.
+
+Stdlib only, so it never needs the audio extra.
 """
 
+import hashlib
 import json
+import os
+import secrets
 from datetime import datetime
 from pathlib import Path
 
@@ -27,104 +39,198 @@ from ..platform_detect import default_config_dir
 
 HISTORY_FILENAME = "rename_history.jsonl"
 
-# How many batches to keep. The log is an append-only file in the user's config
-# dir with nothing to prune it, so it needs its own ceiling or it grows for the
-# life of the install. Deep history is not what this is for: undo is reached
-# for within minutes of a rename that went wrong, so the recent end is the only
+FILE_RENAME = "file rename"
+FILE_MOVE = "file move"
+FOLDER_MOVE = "folder move"
+FOLDER_RENAME = "folder rename"
+KINDS = (FILE_RENAME, FILE_MOVE, FOLDER_MOVE, FOLDER_RENAME)
+
+# How many changes to keep. The history has nothing else to prune it, so it
+# needs its own ceiling or it grows for the life of the install. Undo is
+# reached for soon after a change that went wrong, so the recent end is the
 # end that matters.
 MAX_BATCHES = 50
 
+_ID_LETTERS = "bcdfghjkmnpqrstvwxz"
+
+
+class HistoryError(Exception):
+    """The history could not be read or written, so nothing may change."""
+
 
 def history_path() -> Path:
-    """Where the log lives. Resolved per call, never cached, because
+    """Where the history lives. Resolved per call, never cached, because
     ``DIGR_CONFIG_DIR`` is read at call time and the test suite repoints it."""
     return default_config_dir() / HISTORY_FILENAME
 
 
-def read_batches() -> list[dict]:
-    """Every batch in the log, oldest first.
+def _old_id(line: str) -> str:
+    """A steady id for a line written before changes had one."""
+    return "h" + hashlib.sha1(line.encode("utf-8", "surrogateescape")).hexdigest()[:6]
 
-    A line that will not parse is SKIPPED rather than raised on. This file is
-    read at the moment a user is trying to undo damage; a stray corrupt line
-    must not be what stops them getting the rest of their history back.
+
+def _entry(line: str) -> dict | None:
+    """The change on one line, or None when the line is not one Digr can undo.
+
+    A kind this Digr does not know is not undone: a newer Digr may have
+    written it, and guessing what it did could put files in the wrong place.
+    """
+    try:
+        entry = json.loads(line)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(entry, dict):
+        return None
+    renames = entry.get("renames")
+    if not isinstance(renames, list) or not renames:
+        return None
+    if not all(
+        isinstance(r, dict) and isinstance(r.get("from"), str) and isinstance(r.get("to"), str)
+        for r in renames
+    ):
+        return None
+    entry.setdefault("kind", FILE_RENAME)
+    entry.setdefault("id", _old_id(line))
+    if entry["kind"] not in KINDS:
+        return None
+    return entry
+
+
+def _load() -> list:
+    """Every line of the history, oldest first: a dict for each change, and the
+    raw text of any line that is not one, so writing the history back never
+    drops it.
+
+    Raises ``HistoryError`` when the history exists but cannot be read. It is
+    never replaced then, because replacing it would lose every earlier change.
+    Bytes that are not valid text are kept as they are rather than failing the
+    whole read.
     """
     path = history_path()
-    if not path.exists():
-        return []
-
-    batches = []
     try:
-        content = path.read_text(encoding="utf-8")
-    except OSError:
+        with open(path, encoding="utf-8", errors="surrogateescape") as f:
+            content = f.read()
+    except FileNotFoundError:
+        return []
+    except OSError as e:
+        raise HistoryError(f"the undo history at {path} could not be read ({e})") from e
+
+    items: list = []
+    for line in content.splitlines():
+        if not line.strip():
+            continue
+        entry = _entry(line.strip())
+        items.append(entry if entry is not None else line)
+    return items
+
+
+def read_history() -> list[dict]:
+    """Every change, oldest first. Raises ``HistoryError`` when unreadable."""
+    return [item for item in _load() if isinstance(item, dict)]
+
+
+def read_batches() -> list[dict]:
+    """Every change, oldest first, or none when the history cannot be read."""
+    try:
+        return read_history()
+    except HistoryError:
         return []
 
-    for line in content.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            batch = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(batch, dict) and batch.get("renames"):
-            batches.append(batch)
-    return batches
 
+def _write_batches(items: list) -> None:
+    """Write the history as a whole new file, then swap it in.
 
-def _write_batches(batches: list[dict]) -> None:
+    Written in place, a full disk or a forced quit part way would leave half a
+    history, and the changes in the lost half could never be undone. The swap
+    is one step: the old history stays until the new one is complete.
+
+    Paths are stored with unusual characters escaped, so a name that is not
+    valid text can always be written and read back exactly.
+    """
+    entries = [i for i, item in enumerate(items) if isinstance(item, dict)]
+    if len(entries) > MAX_BATCHES:
+        items = items[entries[-MAX_BATCHES]:]
+    lines = [item if isinstance(item, str) else json.dumps(item) for item in items]
+    content = "".join(line + "\n" for line in lines)
+
     path = history_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    lines = [json.dumps(b, ensure_ascii=False) for b in batches[-MAX_BATCHES:]]
-    content = "".join(line + "\n" for line in lines)
-    path.write_text(content, encoding="utf-8")
+    temp = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
+    try:
+        with open(temp, "x", encoding="utf-8", errors="surrogateescape", newline="\n") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            os.unlink(temp)
+        except OSError:
+            pass
+        raise
 
 
-def record_batch(renames: list[tuple[Path, Path]]) -> bool:
-    """Append one batch: every ``(old, new)`` pair that actually got renamed.
+def _pairs(pairs) -> list[dict]:
+    return [
+        pair if isinstance(pair, dict) else {"from": str(pair[0]), "to": str(pair[1])}
+        for pair in pairs
+    ]
 
-    Called after the renames land, with only the ones that succeeded, so the
-    log never claims a rename that did not happen. Failures here are swallowed:
-    a config dir that cannot be written is a reason to lose the undo record,
-    never a reason to fail a rename the user already confirmed and that has
-    already happened on disk. Returns whether the batch was saved, so the
-    reply never promises an undo that would reverse some earlier batch.
+
+def begin_change(kind: str, pairs, **details) -> str:
+    """Record a change before it is made, and return its id.
+
+    ``pairs`` is every ``(old, new)`` the change is about to make. ``details``
+    are kept with it, for what a later undo needs to say. Raises
+    ``HistoryError`` when the history cannot be read or written: the caller
+    then changes nothing.
     """
-    if not renames:
-        return True
-
-    batch = {
+    items = _load()
+    taken = {item["id"] for item in items if isinstance(item, dict)}
+    change_id = ""
+    while not change_id or change_id in taken:
+        change_id = "".join(secrets.choice(_ID_LETTERS) for _ in range(6))
+    entry = {
+        "id": change_id,
+        "kind": kind,
         "timestamp": datetime.now().astimezone().isoformat(timespec="seconds"),
-        "renames": [{"from": str(old), "to": str(new)} for old, new in renames],
+        "renames": _pairs(pairs),
+        **details,
     }
     try:
-        _write_batches(read_batches() + [batch])
+        _write_batches(items + [entry])
+    except OSError as e:
+        raise HistoryError(
+            f"the undo history at {history_path()} could not be saved ({e})"
+        ) from e
+    return change_id
+
+
+def finish_change(change_id: str, done, **details) -> bool:
+    """Replace a change's pairs with the ones that really happened.
+
+    ``done`` holds ``(old, new)`` pairs or the stored ``{"from", "to"}``
+    entries. A change left with none is removed. ``details`` update what is
+    kept with it. Returns whether the history was saved; when it was not, the
+    caller says so, and undo still checks every file on the disk.
+    """
+    try:
+        items = _load()
+    except HistoryError:
+        return False
+    for i, item in enumerate(items):
+        if isinstance(item, dict) and item["id"] == change_id:
+            break
+    else:
+        # Already gone: pushed out by newer changes, or removed by an undo.
+        return True
+    remaining = _pairs(done)
+    if remaining:
+        items[i] = {**items[i], **details, "renames": remaining}
+    else:
+        del items[i]
+    try:
+        _write_batches(items)
     except OSError:
         return False
     return True
-
-
-def last_batch() -> dict | None:
-    """The most recent batch, or None when there is nothing to undo."""
-    batches = read_batches()
-    return batches[-1] if batches else None
-
-
-def replace_last_batch(unreversed: list[dict]) -> None:
-    """Swap the newest batch for whatever of it could not be reversed.
-
-    ``unreversed`` is the ``renames`` entries that were SKIPPED. Entries put
-    back successfully are dropped; skipped ones STAY, so a later undo can retry
-    them. Dropping the whole batch would strand exactly the files that failed
-    to restore -- the permanent-loss problem this log exists to remove.
-    """
-    batches = read_batches()
-    if not batches:
-        return
-
-    newest = batches.pop()
-    if unreversed:
-        batches.append({"timestamp": newest["timestamp"], "renames": unreversed})
-    try:
-        _write_batches(batches)
-    except OSError:
-        pass

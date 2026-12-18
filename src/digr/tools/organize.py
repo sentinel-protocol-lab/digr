@@ -18,7 +18,14 @@ from ._query import (
     match_query,
     parse_query,
 )
-from ._rename_log import MAX_BATCHES, last_batch, record_batch, replace_last_batch
+from ._rename_log import (
+    FILE_RENAME,
+    MAX_BATCHES,
+    HistoryError,
+    begin_change,
+    finish_change,
+    read_history,
+)
 from ._shared import (
     Place,
     audio_warming_message,
@@ -793,7 +800,17 @@ async def rename_with_metadata(
         result += "\nThis will modify filenames permanently."
         return result
 
-    # Execute mode
+    # Execute mode. Written down before the first file changes, so no rename
+    # ever happens without the record that undoes it.
+    try:
+        change_id = begin_change(FILE_RENAME, changes)
+    except HistoryError as e:
+        return (
+            f"NOT DONE: nothing was renamed, because {e}. Without it the rename "
+            "could not be undone.\nCheck that Digr's settings folder can be written "
+            "to, then ask again."
+        )
+
     renamed = 0
     errors = []
     # Every file left as it was, with the reason, so the reply accounts for
@@ -822,10 +839,9 @@ async def rename_with_metadata(
         except Exception as e:
             errors.append(f"{old.name}: {e}")
 
-    # Recorded for EVERY rename, prefix-only included. The free path is just as
-    # irreversible as the detected one -- a typo in a prefix applied to 500
-    # files needs undo exactly as much as a wrong BPM does.
-    saved = record_batch(performed)
+    # Recorded for EVERY rename, prefix-only included. A typo in a prefix
+    # applied to 500 files needs undo exactly as much as a wrong BPM does.
+    saved = finish_change(change_id, performed)
 
     result = f"Renamed {renamed}/{len(plan)} files\n"
     if not_renamed:
@@ -839,8 +855,9 @@ async def rename_with_metadata(
     result += repeat_note
     if renamed and not saved:
         result += (
-            "\nWARNING: The rename history could not be saved, so undo_rename cannot reverse "
-            "this and may offer an earlier rename instead. The preview shows the old names.\n"
+            "\nWARNING: The undo history was saved before renaming, but could not be "
+            "updated afterwards with what happened. undo_rename() still checks each file "
+            "on the disk before putting it back.\n"
         )
     elif renamed:
         result += "\nTo reverse this, call undo_rename().\n"
@@ -857,7 +874,11 @@ async def undo_rename(confirm: bool = False, preview_code: str = "") -> str:
     they say yes, call again with confirm=true and the preview_code it printed. Without
     that code, or if anything changed since, nothing is renamed and a new preview comes back.
     """
-    batch = last_batch()
+    try:
+        history = read_history()
+    except HistoryError as e:
+        return f"ERROR: Nothing can be undone, because {e}."
+    batch = history[-1] if history else None
     if batch is None:
         return (
             "ERROR: No renames to undo.\n"
@@ -929,7 +950,7 @@ async def undo_rename(confirm: bool = False, preview_code: str = "") -> str:
             errors.append(f"{new.name}: {e}")
             unreversed.append(entry)
 
-    replace_last_batch(unreversed)
+    saved = finish_change(batch["id"], unreversed)
 
     result = f"Restored {restored}/{len(entries)} file(s) from the batch renamed at {when}\n"
     if blocked:
@@ -940,7 +961,12 @@ async def undo_rename(confirm: bool = False, preview_code: str = "") -> str:
         result += f"\n{len(errors)} error(s):\n"
         for err in errors:
             result += f"  - {err}\n"
-    if unreversed:
+    if not saved:
+        result += (
+            "\nWARNING: The undo history could not be updated, so it still lists the "
+            "files put back. A later undo checks each file on the disk and skips them.\n"
+        )
+    elif unreversed:
         result += (
             "\nThe entries that could not be restored are kept in the history, "
             "so undo_rename() can retry them once the obstruction is cleared.\n"

@@ -455,9 +455,11 @@ async def test_a_rename_that_cannot_be_undone_says_so(pair, monkeypatch):
     monkeypatch.setattr(_rename_log, "_write_batches", refuse)
     reply = await preview_first(rename_with_metadata, str(pair[1]), prefix="two")
 
-    assert "Renamed 1/1" in reply
-    assert "undo_rename cannot reverse this" in reply
+    assert reply.startswith("NOT DONE: nothing was renamed")
+    assert "the undo history" in reply and "could not be saved (read-only)" in reply
     assert "To reverse this" not in reply
+    assert pair[1].read_text() == "B"
+    assert not pair[1].with_name("two_b.wav").exists()
 
 
 @pytest.mark.asyncio
