@@ -27,6 +27,7 @@ from ._rename_log import (
     read_history,
 )
 from ._shared import Place, _name_key, copy_or_move, file_state, why_not_approved
+from .folders import move_folder, undo_folder
 from .organize import _CHANGED, _approval_lines, _turned_down
 
 # How many changes the preview lists. The rest are counted.
@@ -96,7 +97,9 @@ def _restore(kind: str, current: Path, old: Path) -> None:
     raise ValueError(f"Digr cannot undo a {kind} yet")
 
 
-async def undo_change(change: int = 1, confirm: bool = False, preview_code: str = "") -> str:
+async def undo_change(
+    change: int = 1, confirm: bool = False, preview_code: str = "", job_code: str = ""
+) -> str:
     """Undo a recent move or rename, putting files back under their old names and folders.
 
     The first call returns a PREVIEW: the recent changes, numbered from 1 (the newest),
@@ -108,7 +111,12 @@ async def undo_change(change: int = 1, confirm: bool = False, preview_code: str 
     preview says which to undo first. Nothing is ever replaced: a file whose old name is
     taken is skipped and kept for a later try. Copies are not recorded, so they cannot
     be undone.
+    A folder moved to another drive goes back in steps of about 45 seconds: each reply
+    prints a job_code. When the user says carry on, call undo_change(job_code=...,
+    confirm=true).
     """
+    if job_code.strip():
+        return await move_folder(job_code=job_code, confirm=confirm)
     try:
         history = read_history()
     except HistoryError as e:
@@ -142,6 +150,8 @@ async def undo_change(change: int = 1, confirm: bool = False, preview_code: str 
     kind = entry["kind"]
     when = _when(entry)
     pairs = entry["renames"]
+    if kind in (FOLDER_MOVE, FOLDER_RENAME):
+        return undo_folder(entry, change, listing, when, confirm, preview_code)
 
     # Checked BEFORE anything moves, so the preview tells the truth about what
     # confirm would do. lexists, not exists: a shortcut is checked itself, not

@@ -15,7 +15,7 @@ from digr.tools import _rename_log, _shared, folders
 from digr.tools._rename_log import FOLDER_MOVE, read_batches
 from digr.tools._shared import set_libraries
 from digr.tools.folders import MARKER, move_folder
-from tests.conftest import preview_code, preview_first
+from tests.conftest import preview_code
 
 
 def _write(path, text):

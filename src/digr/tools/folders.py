@@ -641,6 +641,11 @@ def _start(kind: str, src: Path, target: Path, contents: Contents, undo_of: str 
         items=items,
         undo_of=undo_of,
     )
+    # A second go-ahead for the same move replaces the first job, so two
+    # never write into one hidden folder.
+    for code, other in list(_jobs.items()):
+        if other.src == src and other.target == target:
+            del _jobs[code]
     marker = _ours(job.hidden, src, target)
     if marker:
         job.written = [w for w in marker.get("written", []) if isinstance(w, str)]
@@ -667,10 +672,11 @@ def _progress(job: FolderJob) -> str:
 
 
 def _carry_on(job: FolderJob) -> str:
+    tool = "undo_change" if job.undo_of else "move_folder"
     text = (
         f"\nJob code: {job.code}\n"
         "ACTION REQUIRED: Tell the user how far it got. When they say carry on, call "
-        f'move_folder(job_code="{job.code}", confirm=true).'
+        f'{tool}(job_code="{job.code}", confirm=true).'
     )
     if job.phase == "copy":
         text += (
@@ -893,3 +899,119 @@ def _cancel(src: Path, target: Path, confirm: bool, preview_code: str) -> str:
     left = _remove_empty_folders(hidden) if os.path.isdir(hidden) else []
     text = f"Removed Digr's unfinished copy of {src}. The original was not touched.\n"
     return text + _name_list(f"Not written by Digr, so left in {hidden}", left)
+
+
+# ---------------------------------------------------------------------------
+# Undo
+# ---------------------------------------------------------------------------
+
+
+def undo_folder(entry: dict, change: int, listing: str, when: str, confirm: bool, preview_code: str) -> str:
+    """Preview, then put back, a folder move or rename from the history.
+
+    The same checks and the same ways of moving as the move being undone: one
+    rename on a drive, steps across drives. Whatever is inside the folder now
+    goes back with it, and the preview says when that differs from the move.
+    """
+    pair = entry["renames"][0]
+    old, current = Path(pair["from"]), Path(pair["to"])
+    kind = entry["kind"]
+    head = listing + f"\nPREVIEW -- Undo change {change}, from {when}:\n\n"
+
+    if not os.path.isdir(current) or os.path.islink(current):
+        # Gone for good: removed with a yes, so it never blocks older changes.
+        action = f"undo {entry['id']}|gone"
+        note = f"  - {current} -- no longer there; moved, renamed or deleted since\n"
+        if confirm and not why_not_approved(preview_code, action, []):
+            saved = finish_change(entry["id"], [])
+            text = f"Removed from the history (1): change {change}, from {when}.\n" + note
+            if not saved:
+                text += "\nWARNING: The undo history could not be updated, so it still lists it.\n"
+            return text
+        stop = _turned_down(why_not_approved(preview_code, action, []), "removed") if confirm else ""
+        return stop + head + (
+            "The folder can't be put back and this change will be removed from the history:\n"
+            + note
+            + f"\nPreview code: {save_preview(action, [])}\n"
+            "ACTION REQUIRED: Show the user this preview and ask for their go-ahead. Only after "
+            "they say yes, call again with the same change, confirm=true and this preview_code "
+            "to remove it from the history."
+        )
+
+    taken = name_taken(current, old)
+    why = refusal(current, old) or (f"the name {old.name} is taken there ({taken})" if taken else "")
+    if why:
+        return head + (
+            f"Can't be undone now, because {why}. Nothing was moved. The change stays in the "
+            "history, so undo_change() can try again once that is cleared."
+        )
+    contents = read_contents(current)
+    if contents.unreadable:
+        return head + (
+            f"NOT DONE: Digr could not read everything inside {current}, so it can't promise "
+            "to move all of it back. Nothing was moved."
+            + _name_list("Could not be read", contents.unreadable)
+        )
+    same = same_drive(current.parent, old.parent)
+    other_drive = ""
+    if not same:
+        other_drive, blocked = _other_drive_lines(current, old, contents)
+        if blocked:
+            return head + other_drive.lstrip("\n") + blocked
+
+    action = f"undo {entry['id']}|{current}|{old}|{os.path.realpath(old.parent)}"
+    stop = ""
+    if confirm:
+        reason = why_not_approved(preview_code, action, [], contents.entries)
+        stop = _turned_down(reason, "moved")
+    if not confirm or stop:
+        verb = "renamed back" if kind == FOLDER_RENAME else "moved back"
+        text = stop + head + f"  {current}\n  -> {old}\n\nThe folder is {verb}, with everything in it now.\n"
+        text += (
+            f"Inside now: {contents.folders} folder(s), {contents.samples} sample file(s), "
+            f"{contents.others} other file(s), {human_size(contents.size)} in all\n"
+        )
+        recorded = entry.get("files")
+        if isinstance(recorded, int) and recorded != contents.files:
+            text += f"That is now {contents.files:,} files, {recorded:,} when it was moved.\n"
+        if same:
+            text += "Same drive: the folder is renamed in one step, so no file is copied.\n"
+        else:
+            text += other_drive
+        text += "\n" + PROJECTS_LINE.format(
+            these="samples in this folder", them="them",
+            change="rename" if kind == FOLDER_RENAME else "move",
+        ) + "\n"
+        return text + (
+            f"\nPreview code: {save_preview(action, [], contents.entries)}\n"
+            "ACTION REQUIRED: Show the user this preview and ask for their go-ahead. Only after "
+            "they say yes, call again with the same change, confirm=true and this preview_code "
+            "to put the folder back."
+        )
+
+    try:
+        old.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        return f"NOT DONE: {old.parent} could not be made ({e.strerror or e}). Nothing was moved."
+    if not same:
+        return _run(_start(kind, current, old, contents, undo_of=entry["id"]))
+    taken = name_taken(current, old)
+    if taken:
+        return f"NOT DONE: {taken} since the preview. Nothing was moved; the change stays in the history."
+    try:
+        os.rename(current, old)
+    except OSError as e:
+        if e.errno == errno.EXDEV:
+            return (
+                "NOT DONE: this turned out to be another drive. Nothing was moved. Ask for "
+                "a new preview: it will move the folder back in steps."
+            )
+        return f"NOT DONE: the folder could not be moved back ({e.strerror or e}). Nothing was moved."
+    saved = finish_change(entry["id"], [])
+    text = f"Moved the folder back: {current}\n   to {old}\n"
+    if not saved:
+        text += (
+            "\nWARNING: The undo history could not be updated, so it still lists this change. "
+            "A later undo checks the folder on the disk and finds it already back.\n"
+        )
+    return text
