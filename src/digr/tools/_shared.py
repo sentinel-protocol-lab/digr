@@ -922,10 +922,14 @@ class Place:
     ``target`` is the path to write, or None when the file stays where it is.
     ``existing`` is then the file that is already there: the file itself when
     it is in the folder already, otherwise one with the same contents.
+    ``problem`` says why a file stays when it is neither: the name asked for
+    can't be used. ``chosen`` marks a target named by the user.
     """
 
     target: Path | None
     existing: Path | None = None
+    problem: str = ""
+    chosen: bool = False
 
 
 def _name_key(path: Path) -> str:
@@ -933,14 +937,37 @@ def _name_key(path: Path) -> str:
     return unicodedata.normalize("NFC", str(path)).casefold()
 
 
+# Characters some disk can't hold in a name, replaced in a folder's name
+# before it becomes part of a file's.
+_UNSAFE_IN_NAMES = frozenset('/\\:*?"<>|')
+# The most of a folder's name that goes into a file's name.
+FOLDER_LABEL_LENGTH = 40
+
+
+def folder_label(folder: Path) -> str:
+    """A folder's name as it can go into a file's name: "909 Kit"."""
+    text = "".join(
+        "_" if c in _UNSAFE_IN_NAMES or ord(c) < 32 else c for c in folder.name
+    )
+    text = text.strip(" .")[:FOLDER_LABEL_LENGTH].rstrip(" .")
+    return text or "copy"
+
+
 def choose_place(
-    src: Path, dest_dir: Path, promised: dict[str, Path] | None = None
+    src: Path,
+    dest_dir: Path,
+    promised: dict[str, Path] | None = None,
+    wanted: str = "",
 ) -> Place:
     """Decide where ``src`` lands in ``dest_dir``, without touching the disk.
 
     The preview and the real run both ask this, so they follow the same rules.
-    A name that is taken by a different file gets a number added; a file whose
+    A name taken by a different file gets the name of the folder the file came
+    from: ``kick (909 Kit).wav``, then ``kick (909 Kit) 2.wav``. A file whose
     exact contents are already there is left alone.
+
+    ``wanted`` is a name the user gave. It is never changed: if it is taken by
+    a different file, the file stays where it is and ``problem`` says why.
 
     A preview passes ``promised``, one dict for the whole batch. It remembers
     which names earlier files will have taken by then, and is added to here.
@@ -949,23 +976,39 @@ def choose_place(
     if os.path.lexists(src) and same_folder(src.parent, dest_dir):
         return Place(None, existing=src)
 
-    dest = dest_dir / src.name
-    i = 1
-    while True:
+    def holder(dest: Path) -> Path | None:
         # lexists, not exists: a copy onto a broken shortcut would be written
         # wherever the shortcut points, outside this folder.
         if os.path.lexists(dest):
-            holder = dest
-        else:
-            holder = (promised or {}).get(_name_key(dest))
-        if holder is None:
+            return dest
+        return (promised or {}).get(_name_key(dest))
+
+    if wanted:
+        dest = dest_dir / wanted
+        there = holder(dest)
+        if there is not None:
+            if same_contents(src, there):
+                return Place(None, existing=dest)
+            return Place(None, problem=f"the name asked for, {wanted}, is taken in that folder")
+        if promised is not None:
+            promised[_name_key(dest)] = src
+        return Place(dest, chosen=True)
+
+    label = folder_label(src.parent)
+    dest = dest_dir / src.name
+    tries = 0
+    while True:
+        there = holder(dest)
+        if there is None:
             break
-        # Compared with each numbered name too, so running the same copy again
+        # Compared with each new name too, so running the same copy again
         # does not add another one every time.
-        if same_contents(src, holder):
+        if same_contents(src, there):
             return Place(None, existing=dest)
-        dest = dest_dir / f"{src.stem}_{i}{src.suffix}"
-        i += 1
+        tries += 1
+        # The folder's name first, then numbers from 2: (909 Kit), (909 Kit) 2.
+        extra = f" {tries}" if tries > 1 else ""
+        dest = dest_dir / f"{src.stem} ({label}){extra}{src.suffix}"
     if promised is not None:
         promised[_name_key(dest)] = src
     return Place(dest)

@@ -271,7 +271,7 @@ async def test_another_prefix_needs_its_own_preview(library, tmp_path):
 
 @pytest.mark.asyncio
 async def test_a_name_taken_since_the_preview_needs_a_new_one(library, tmp_path):
-    """The file would land as kick_a_1.wav, which is not the name shown."""
+    """The file would land as kick_a (Pack).wav, which is not the name shown."""
     code = preview_code(await _change("copy_samples", library))
     _write(tmp_path / "dest" / "kick_a.wav", "OTHER")
     before = _snapshot(tmp_path)
@@ -279,7 +279,7 @@ async def test_a_name_taken_since_the_preview_needs_a_new_one(library, tmp_path)
     reply = await _change("copy_samples", library, confirm=True, preview_code=code)
 
     assert DIFFERENT in reply
-    assert "will be saved as kick_a_1.wav" in reply
+    assert "will be saved as kick_a (Pack).wav" in reply
     assert _snapshot(tmp_path) == before
 
 

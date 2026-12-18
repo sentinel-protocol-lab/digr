@@ -227,12 +227,12 @@ async def test_a_different_file_with_the_name_keeps_both_and_says_so(
     assert _snapshot(folder) == {"kick.wav": "OTHER"}
     reply = await _send(tool, [kick], destination, move, confirm=True)
 
-    assert _snapshot(folder) == {"kick.wav": "OTHER", "kick_1.wav": "MINE"}
+    assert _snapshot(folder) == {"kick.wav": "OTHER", "kick (Pack).wav": "MINE"}
     assert kick.exists() is not move
-    assert "kick_1.wav" in preview and "a different file has that name" in preview
+    assert "kick (Pack).wav" in preview and "a different file has that name" in preview
     assert f"{'Moved' if move else 'Copied'} 1/1" in reply
     assert "Saved under a new name, because a different file has that name (1):" in reply
-    assert "kick.wav -> kick_1.wav" in reply
+    assert "kick.wav -> kick (Pack).wav" in reply
 
 
 @pytest.mark.asyncio
@@ -258,7 +258,7 @@ async def test_the_same_file_already_there_is_left_alone(tool, move, library, tm
 
 @pytest.mark.asyncio
 async def test_running_the_same_copy_again_adds_nothing(library, tmp_path):
-    """The second run has to recognise its own kick_1.wav, not only kick.wav."""
+    """The second run has to recognise its own kick (Pack).wav, not only kick.wav."""
     kick = _write(library / "Pack" / "kick.wav", "MINE")
     destination = tmp_path / "dest"
     _write(destination / "kick.wav", "OTHER")
@@ -266,8 +266,8 @@ async def test_running_the_same_copy_again_adds_nothing(library, tmp_path):
     await copy_samples([str(kick)], str(destination), confirm=True)
     reply = await copy_samples([str(kick)], str(destination), confirm=True)
 
-    assert _snapshot(destination) == {"kick.wav": "OTHER", "kick_1.wav": "MINE"}
-    assert "same contents as kick_1.wav in that folder" in reply
+    assert _snapshot(destination) == {"kick.wav": "OTHER", "kick (Pack).wav": "MINE"}
+    assert "same contents as kick (Pack).wav in that folder" in reply
 
 
 @pytest.mark.asyncio
@@ -290,10 +290,10 @@ async def test_the_preview_foresees_names_taken_within_the_batch(
     assert not destination.exists()
     reply = await _send(tool, files, destination, move, confirm=True)
 
-    assert _snapshot(folder) == {"kick.wav": "ONE", "kick_1.wav": "TWO"}
+    assert _snapshot(folder) == {"kick.wav": "ONE", "kick (BB).wav": "TWO"}
     assert "2/3" in reply
     for text in (preview, reply):
-        assert text.count("kick_1.wav") == 1
+        assert text.count("kick (BB).wav") == 1
         assert text.count("same contents as kick.wav in that folder") == 1
 
 
@@ -309,7 +309,7 @@ def test_names_most_disks_treat_as_one_clash_in_a_preview(second, tmp_path):
     )
 
     assert plan.places[0].target.name == first
-    assert plan.places[1].target.stem.endswith("_1")
+    assert plan.places[1].target.stem.endswith("(B)")
 
 
 @pytest.mark.asyncio
@@ -326,7 +326,7 @@ async def test_a_file_that_cannot_be_read_is_kept_beside_the_other(
     monkeypatch.setattr(_shared, "open", refuse, raising=False)
     preview = await collect_samples("kick", str(tmp_path / "dest"), flatten=True)
 
-    assert "will be saved as kick_1.wav" in preview
+    assert "will be saved as kick (Pack).wav" in preview
 
 
 def test_files_of_the_same_length_are_compared_by_contents(tmp_path):
@@ -364,7 +364,7 @@ async def test_the_sort_preview_names_files_beyond_the_ones_it_lists(library, tm
     preview = await sort_samples("kick", str(tmp_path / "dest"), categories="Kicks")
 
     assert "Will be saved under a new name, because a different file has that name (1):" in preview
-    assert "Kicks/kick_6x.wav -> kick_6x_1.wav" in preview
+    assert "Kicks/kick_6x.wav -> kick_6x (Pack).wav" in preview
     assert "ACTION REQUIRED" in preview
 
 

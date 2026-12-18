@@ -1,5 +1,6 @@
 """Organize tools: collect_samples, copy_samples, collect_search_results, sort_samples, rename_with_metadata."""
 
+import json
 import os
 import unicodedata
 from collections import Counter
@@ -27,6 +28,7 @@ from ._rename_log import (
 )
 from . import _shared
 from ._shared import (
+    SAMPLE_SUFFIXES,
     Place,
     audio_warming_message,
     check_destination,
@@ -62,10 +64,16 @@ NAMES_SHOWN = 10
 
 
 class _Job(NamedTuple):
-    """One file and the folder it is headed for."""
+    """One file and the folder it is headed for.
+
+    ``name`` is a name the user asked for, ``problem`` why the one they asked
+    for can't be used (the file then stays where it is).
+    """
 
     src: Path
     dest_dir: Path
+    name: str = ""
+    problem: str = ""
 
 
 @dataclass
@@ -117,13 +125,120 @@ def _once(files: list[tuple]) -> tuple[list[tuple], str]:
     return kept, _name_list("Listed more than once, counted once", repeats)
 
 
+def _place_for(job: _Job, promised: dict[str, Path] | None = None) -> Place:
+    """Where one job's file would land, with the name the user asked for."""
+    if job.problem:
+        return Place(None, problem=job.problem)
+    return choose_place(job.src, job.dest_dir, promised, wanted=job.name)
+
+
 def _plan(jobs: list[_Job]) -> _Outcome:
     """What would happen to each file. Touches nothing."""
     promised: dict[str, Path] = {}
     return _Outcome(
         jobs,
-        [choose_place(job.src, job.dest_dir, promised) for job in jobs],
+        [_place_for(job, promised) for job in jobs],
         states=[file_state(job.src) for job in jobs],
+    )
+
+
+def _parse_choices(new_names, leave_out) -> tuple[dict[str, str], list[str], str]:
+    """``new_names`` as a dict and ``leave_out`` as a list, or why not."""
+    names = new_names if new_names not in (None, "") else {}
+    if isinstance(names, str):
+        try:
+            names = json.loads(names)
+        except ValueError:
+            names = None
+    if not isinstance(names, dict) or not all(
+        isinstance(key, str) and isinstance(value, str) for key, value in names.items()
+    ):
+        return {}, [], (
+            "ERROR: new_names must be a JSON object from each file's full path to the name "
+            'it should get, for example {"/Samples/909 Kit/kick.wav": "909 kick"}. '
+            "Nothing was copied or moved."
+        )
+    return names, parse_filepaths(leave_out) if leave_out else [], ""
+
+
+def _check_name(name: str, src: Path) -> tuple[str, str]:
+    """The full name to give ``src``, or why ``name`` can't be one.
+
+    A name without an extension keeps the file's own. A different audio or
+    MIDI extension is refused: changing the name does not convert the file.
+    """
+    name = name.strip()
+    if (
+        not name
+        or not is_plain_name(name)
+        or name.startswith(".")
+        or any(ord(c) < 32 for c in name)
+    ):
+        return "", (
+            f"'{name}' can't be used as a name: it is empty, starts with a dot, or has "
+            "a slash or colon"
+        )
+    suffix = Path(name).suffix.lower()
+    if suffix == src.suffix.lower():
+        return name, ""
+    if suffix in SAMPLE_SUFFIXES:
+        return "", f"renaming {src.suffix} to {suffix} doesn't convert the sound"
+    return name + src.suffix, ""
+
+
+def _path_key(path: Path) -> str:
+    """Equal for two spellings of the same full path."""
+    full = os.path.normcase(os.path.abspath(os.path.expanduser(str(path).strip())))
+    return unicodedata.normalize("NFC", full)
+
+
+def _choices(
+    paths: list[Path], numbers: list[int] | None, names: dict[str, str], leave_out: list[str]
+) -> tuple[list[int], list[str], list[str], str]:
+    """Apply the user's own names and the files they left out.
+
+    Each file is found by its full path or, where the list is numbered, by its
+    number. Returns which files stay (their positions), the name and the
+    problem for each of those, and a note for the preview and reply.
+    """
+    found: dict[str, int] = {}
+    for i, path in enumerate(paths):
+        found[_path_key(path)] = i
+        if numbers:
+            found[str(numbers[i])] = i
+
+    def find(key: str) -> int | None:
+        key = key.strip()
+        if numbers and key.isdigit():
+            return found.get(key)
+        return found.get(_path_key(Path(key)))
+
+    out: set[int] = set()
+    left_out: list[str] = []
+    unknown: list[str] = []
+    for key in leave_out:
+        i = find(key)
+        if i is None:
+            unknown.append(key)
+        elif i not in out:
+            out.add(i)
+            left_out.append(str(paths[i]))
+    given: dict[int, tuple[str, str]] = {}
+    for key, name in names.items():
+        i = find(key)
+        if i is None:
+            unknown.append(key)
+        elif i not in out:
+            given[i] = _check_name(name, paths[i])
+    kept = [i for i in range(len(paths)) if i not in out]
+    note = _name_list("Left out, as asked", left_out) + _name_list(
+        "Not in this list, so ignored", unknown
+    )
+    return (
+        kept,
+        [given.get(i, ("", ""))[0] for i in kept],
+        [given.get(i, ("", ""))[1] for i in kept],
+        note,
     )
 
 
@@ -177,7 +292,9 @@ def _transfer(jobs: list[_Job], move: bool, plan: _Outcome | None = None) -> _Ou
             return outcome
     for i, job in enumerate(jobs):
         try:
-            place = plan.places[i] if plan else choose_place(job.src, job.dest_dir)
+            place = plan.places[i] if plan else _place_for(job)
+            if place.problem:
+                raise ValueError(f"left where it was: {place.problem}")
             if plan:
                 _check_still_as_planned(job.src, place, plan.states[i])
             copy_or_move(job.src, job.dest_dir, move=move, place=place)
@@ -231,6 +348,8 @@ def _check_still_as_planned(src: Path, place: Place, state: tuple[int, int] | No
 
 
 def _why_left(src: Path, place: Place) -> str:
+    if place.problem:
+        return place.problem
     if place.existing == src:
         return "already in this folder"
     return f"same contents as {place.existing.name} in that folder"
@@ -240,6 +359,8 @@ def _mark(src: Path, place: Place) -> str:
     """What a preview adds to a file's own line when it will not simply land."""
     if place.target is None:
         return f" -> will be left alone ({_why_left(src, place)})"
+    if place.chosen:
+        return f" -> will be saved as {place.target.name} (the name asked for)"
     if place.target.name != src.name:
         return f" -> will be saved as {place.target.name} (a different file has that name)"
     return ""
@@ -288,6 +409,7 @@ def _notes(outcome: _Outcome, dest_path: Path, preview: bool = False) -> str:
     """Name the files that did not simply land under their own name."""
     renamed = []
     as_shown = []
+    as_asked = []
     left_alone = []
     for job, place in zip(outcome.jobs, outcome.places):
         if place is None:
@@ -296,6 +418,8 @@ def _notes(outcome: _Outcome, dest_path: Path, preview: bool = False) -> str:
         name = (job.dest_dir.relative_to(dest_path) / job.src.name).as_posix()
         if place.target is None:
             left_alone.append(f"{name}: {_why_left(job.src, place)}")
+        elif place.chosen:
+            as_asked.append(f"{name} -> {place.target.name}")
         elif place.target.name != job.src.name:
             # The file expected under that name may have failed to arrive.
             taken = preview or os.path.lexists(job.dest_dir / job.src.name)
@@ -305,8 +429,8 @@ def _notes(outcome: _Outcome, dest_path: Path, preview: bool = False) -> str:
     return _name_list(
         f"{saved} under a new name, because a different file has that name", renamed
     ) + _name_list("Saved under the new name the preview showed", as_shown) + _name_list(
-        left, left_alone
-    )
+        f"{saved} under the name asked for", as_asked
+    ) + _name_list(left, left_alone)
 
 
 def _approval_lines(action: str, changes: list[tuple[Path, Path]], doing: str = "") -> str:
@@ -410,6 +534,8 @@ def _what_next(plan: _Outcome, move: bool) -> str:
     if not plan.jobs:
         return f"\nNothing to {verb}."
     if not plan.done:
+        if any(place.problem for place in plan.places):
+            return f"\nNothing to {verb}: see the reasons marked above."
         return f"\nNothing to {verb}: the files are already there."
     warnings = _warnings(plan, move)
     if not move:
@@ -438,6 +564,8 @@ async def collect_samples(
     flatten: bool = False,
     confirm: bool = False,
     preview_code: str = "",
+    new_names: dict[str, str] | str | None = None,
+    leave_out: list[str] | str | None = None,
 ) -> str:
     """Copy or move samples matching a keyword into a destination folder.
 
@@ -447,10 +575,16 @@ async def collect_samples(
     get their yes first. Without that code, or if anything changed since, nothing is moved.
     To take only some of the files in the preview, use collect_search_results with
     their numbers and the search code the preview prints.
+    new_names: optional JSON object from a file's full path to the name it should get
+    (a name without an extension keeps the file's own). leave_out: optional list of full
+    paths to leave out. A name asked for that is taken is refused, never numbered.
     """
     dest_path, dest_error = check_destination(destination)
     if dest_error:
         return dest_error
+    names, out, choice_error = _parse_choices(new_names, leave_out)
+    if choice_error:
+        return choice_error
 
     matches = search_all_libraries(keyword, max_results)
     if not matches:
@@ -464,9 +598,16 @@ async def collect_samples(
         for match in matches:
             groups.setdefault(Path(match[0]).parent, []).append(match)
         matches = [match for group in groups.values() for match in group]
+    kept, given, problems, choice_note = _choices(
+        [Path(path) for path, _ in matches], None, names, out
+    )
+    matches = [matches[i] for i in kept]
+    repeat_note += choice_note
     jobs = [
-        _Job(Path(path), _collect_dir(Path(path), library_name, dest_path, flatten))
-        for path, library_name in matches
+        _Job(
+            Path(path), _collect_dir(Path(path), library_name, dest_path, flatten), name, problem
+        )
+        for (path, library_name), name, problem in zip(matches, given, problems)
     ]
 
     plan, stop = _approve(jobs, move, confirm, preview_code)
@@ -514,6 +655,8 @@ async def copy_samples(
     move: bool = False,
     confirm: bool = False,
     preview_code: str = "",
+    new_names: dict[str, str] | str | None = None,
+    leave_out: list[str] | str | None = None,
 ) -> str:
     """Copy or move specific audio files by their exact file paths into a destination folder.
 
@@ -522,6 +665,9 @@ async def copy_samples(
     A move also needs the preview_code its preview printed: show the user the preview and
     get their yes first. Without that code, or if anything changed since, nothing is moved.
     Accepts filepaths as a JSON array of strings.
+    new_names: optional JSON object from a file's full path to the name it should get
+    (a name without an extension keeps the file's own). leave_out: optional list of full
+    paths to leave out. A name asked for that is taken is refused, never numbered.
     """
     paths = parse_filepaths(filepaths)
     if not paths:
@@ -530,6 +676,9 @@ async def copy_samples(
     dest_path, dest_error = check_destination(destination)
     if dest_error:
         return dest_error
+    names, out, choice_error = _parse_choices(new_names, leave_out)
+    if choice_error:
+        return choice_error
 
     action = "MOVE" if move else "COPY"
 
@@ -565,8 +714,15 @@ async def copy_samples(
         return f"ERROR: Nothing was copied or moved.\n{folder_note}"
 
     file_info, repeat_note = _once(file_info)
-    repeat_note += folder_note
-    jobs = [_Job(src, dest_path) for src, _ in file_info]
+    kept, given, problems, choice_note = _choices(
+        [src for src, _ in file_info], None, names, out
+    )
+    file_info = [file_info[i] for i in kept]
+    repeat_note += choice_note + folder_note
+    jobs = [
+        _Job(src, dest_path, name, problem)
+        for (src, _), name, problem in zip(file_info, given, problems)
+    ]
 
     plan, stop = _approve(jobs, move, confirm, preview_code)
     if not confirm or stop:
@@ -608,6 +764,8 @@ async def collect_search_results(
     confirm: bool = False,
     search_code: str = "",
     preview_code: str = "",
+    new_names: dict[str, str] | str | None = None,
+    leave_out: list[str] | str | None = None,
 ) -> str:
     """Copy or move specific samples from a search or folder listing by result number.
 
@@ -621,7 +779,13 @@ async def collect_search_results(
     First call returns a PREVIEW. Call again with confirm=true to execute.
     A move also needs the preview_code its preview printed: show the user the preview and
     get their yes first. Without that code, or if anything changed since, nothing is moved.
+    new_names: optional JSON object from a result number or full path to the name it should get
+    (a name without an extension keeps the file's own). leave_out: optional list of result numbers or full
+    paths to leave out. A name asked for that is taken is refused, never numbered.
     """
+    names, out, choice_error = _parse_choices(new_names, leave_out)
+    if choice_error:
+        return choice_error
     saved = get_saved_list(search_code)
     if saved is None:
         # Never offers a code here: the newest one may be another chat's.
@@ -682,7 +846,15 @@ async def collect_search_results(
         if not os.path.isfile(p)
     ]
     selected = [entry for entry in selected if os.path.isfile(entry[0])]
-    jobs = [_Job(Path(path), dest_path) for path, _, _ in selected]
+    kept, given, problems, choice_note = _choices(
+        [Path(path) for path, _, _ in selected], [n for _, _, n in selected], names, out
+    )
+    selected = [selected[i] for i in kept]
+    repeat_note += choice_note
+    jobs = [
+        _Job(Path(path), dest_path, name, problem)
+        for (path, _, _), name, problem in zip(selected, given, problems)
+    ]
 
     plan, stop = _approve(jobs, move, confirm, preview_code)
     if not confirm or stop:
@@ -1017,6 +1189,8 @@ async def sort_samples(
     move: bool = False,
     confirm: bool = False,
     preview_code: str = "",
+    new_names: dict[str, str] | str | None = None,
+    leave_out: list[str] | str | None = None,
 ) -> str:
     """Sort samples matching a keyword into categorized subfolders.
 
@@ -1025,10 +1199,16 @@ async def sort_samples(
     First call returns a PREVIEW. Call again with confirm=true to execute.
     A move also needs the preview_code its preview printed: show the user the preview and
     get their yes first. Without that code, or if anything changed since, nothing is moved.
+    new_names: optional JSON object from a file's full path to the name it should get
+    (a name without an extension keeps the file's own). leave_out: optional list of full
+    paths to leave out. A name asked for that is taken is refused, never numbered.
     """
     dest_path, dest_error = check_destination(destination)
     if dest_error:
         return dest_error
+    names, out, choice_error = _parse_choices(new_names, leave_out)
+    if choice_error:
+        return choice_error
 
     cat_list = [
         c.strip()
@@ -1049,6 +1229,12 @@ async def sort_samples(
     if not matches:
         return f"No samples found matching '{source_keyword}' across all libraries"
     matches, repeat_note = _once(matches)
+    kept, given, problems, choice_note = _choices(
+        [Path(path) for path, _ in matches], None, names, out
+    )
+    asked = {matches[i][0]: (name, problem) for i, name, problem in zip(kept, given, problems)}
+    matches = [matches[i] for i in kept]
+    repeat_note += choice_note
 
     if "Other" in cat_list:
         cat_list.remove("Other")
@@ -1072,7 +1258,7 @@ async def sort_samples(
         sorted_files[matched_cat].append((path, library_name))
 
     jobs = [
-        _Job(Path(path), dest_path / cat)
+        _Job(Path(path), dest_path / cat, *asked[path])
         for cat, files in sorted_files.items()
         for path, _ in files
     ]

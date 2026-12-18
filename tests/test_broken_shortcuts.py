@@ -23,21 +23,22 @@ def _broken_shortcut(link, target):
 
 @pytest.mark.parametrize("move", [False, True])
 def test_a_copy_or_move_steps_around_a_broken_shortcut(move, tmp_path):
-    src = tmp_path / "kick.wav"
+    src = tmp_path / "Pack" / "kick.wav"
+    src.parent.mkdir()
     src.write_bytes(b"KICK")
     dest = tmp_path / "dest"
     dest.mkdir()
     target = tmp_path / "gone.wav"
-    # Both the plain name and the first numbered one are occupied.
+    # Both the plain name and the first new one are occupied.
     _broken_shortcut(dest / "kick.wav", target)
-    _broken_shortcut(dest / "kick_1.wav", target)
+    _broken_shortcut(dest / "kick (Pack).wav", target)
 
     landed = copy_or_move(src, dest, move=move)
 
-    assert landed == dest / "kick_2.wav"
+    assert landed == dest / "kick (Pack) 2.wav"
     assert landed.read_bytes() == b"KICK"
     assert (dest / "kick.wav").is_symlink()
-    assert (dest / "kick_1.wav").is_symlink()
+    assert (dest / "kick (Pack).wav").is_symlink()
     assert not target.exists()
 
 

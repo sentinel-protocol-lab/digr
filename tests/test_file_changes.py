@@ -393,7 +393,7 @@ async def test_undo_checks_each_file_again_and_can_be_retried(
     "second, said",
     [
         ("ONE", "kick.wav: left where it was. The preview expected kick.wav in that folder"),
-        ("TWO", "Saved under the new name the preview showed (1):\n  - kick.wav -> kick_1.wav"),
+        ("TWO", "Saved under the new name the preview showed (1):\n  - kick.wav -> kick (B).wav"),
     ],
 )
 async def test_the_reply_is_true_when_an_earlier_file_never_arrived(
