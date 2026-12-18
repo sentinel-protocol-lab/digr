@@ -1161,9 +1161,18 @@ def _find_no_replace_call():
 
 def _same_entry(one: Path, two: Path) -> bool:
     """True when both names are one file or folder: a rename that only
-    changes capitals, on a disk that ignores them."""
+    changes capitals, on a disk that ignores them.
+
+    Two hard links of one file are one file too, so the names must also be
+    in the same folder and differ only in their capitals.
+    """
+    one, two = Path(one), Path(two)
+    if one.name.casefold() != two.name.casefold():
+        return False
     try:
-        return os.path.samestat(os.lstat(one), os.lstat(two))
+        return os.path.samestat(os.stat(one.parent), os.stat(two.parent)) and os.path.samestat(
+            os.lstat(one), os.lstat(two)
+        )
     except OSError:
         return False
 
@@ -1178,8 +1187,19 @@ def rename_no_replace(src: Path, dst: Path) -> None:
     the name is checked just before the rename, as before. Windows' own
     rename already refuses a name that is taken.
     """
-    if ON_WINDOWS or _same_entry(src, dst):
+    if ON_WINDOWS:
         os.rename(src, dst)
+        return
+    if _same_entry(src, dst):
+        os.rename(src, dst)
+        # Between two hard links of one file a rename does nothing and says
+        # nothing, leaving the file under both names.
+        try:
+            still_there = Path(src).name in os.listdir(Path(src).parent)
+        except OSError:
+            still_there = False
+        if still_there:
+            raise FileExistsError(errno.EEXIST, f"{Path(dst).name} is already taken", str(dst))
         return
     if _rename_excl(src, dst):
         return
@@ -1386,15 +1406,23 @@ def _copy_whole(src: Path, target: Path, force: bool | str = False) -> None:
         pass
 
 
-def parse_result_numbers(result_numbers: str) -> list[int]:
-    """Parse result numbers from a string like '1,3,7' or '1-5' or '1,3-5,7'."""
+def parse_result_numbers(result_numbers: str, highest: int | None = None) -> list[int]:
+    """Parse result numbers from a string like '1,3,7' or '1-5' or '1,3-5,7'.
+
+    ``highest``: the last number in the list. A range ends one past it at
+    most, so "1-999999999" is never a billion numbers, and the one past the
+    end still shows as not in the list.
+    """
     indices = []
     for part in result_numbers.split(","):
         part = part.strip()
         if "-" in part:
             try:
                 start, end = part.split("-", 1)
-                indices.extend(range(int(start.strip()), int(end.strip()) + 1))
+                last = int(end.strip())
+                if highest is not None:
+                    last = min(last, highest + 1)
+                indices.extend(range(int(start.strip()), last + 1))
             except (ValueError, TypeError):
                 continue
         else:

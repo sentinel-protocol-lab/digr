@@ -359,9 +359,10 @@ def _folder_warnings(folder: Path, target: Path, contents: Contents) -> str:
         )
     # Renamed where it is, a shortcut out of the folder still finds its way.
     if not same_folder(folder.parent, target.parent):
+        keeps_name = target.name == folder.name
         leaving = [
             str(folder / entry[0]) for entry in contents.entries
-            if entry[1] == "shortcut" and _leaves(entry[0], entry[2])
+            if entry[1] == "shortcut" and _leaves(entry[0], entry[2], folder.name, keeps_name)
         ]
         text += _name_list(
             "WARNING: these shortcuts point to a place relative to their own folder, outside "
@@ -371,11 +372,19 @@ def _folder_warnings(folder: Path, target: Path, contents: Contents) -> str:
     return text
 
 
-def _leaves(relative: str, points_to: str) -> bool:
+def _leaves(relative: str, points_to: str, name: str, keeps_name: bool) -> bool:
     """True for a shortcut at ``relative`` whose relative target is outside
-    the folder it is in. One with a full path never is: joined to a folder,
-    a full path stays itself."""
+    the folder being moved, called ``name``. One with a full path never is:
+    joined to a folder, a full path stays itself.
+
+    ``keeps_name``: the move keeps the folder's name, so a target that goes up
+    and straight back in by that name ("../Drum Kits/x") still finds it.
+    """
     where = os.path.normpath(os.path.join(os.path.dirname(relative), points_to))
+    if keeps_name:
+        back_in = os.path.join(os.pardir, name)
+        if where == back_in or where.startswith(back_in + os.sep):
+            return False
     return where == os.pardir or where.startswith(os.pardir + os.sep)
 
 

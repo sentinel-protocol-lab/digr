@@ -145,13 +145,48 @@ def _plan(jobs: list[_Job]) -> _Outcome:
 
 # A leave_out of numbers alone: "3", "1,4" or "2-5, 7".
 _NUMBERS_ONLY = re.compile(r"[\d,\-\s]*\d[\d,\-\s]*")
+# One part of it that can be read: a number, or a range of two.
+_NUMBER_PART = re.compile(r"\d+(\s*-\s*\d+)?")
 
 
-def _parse_choices(new_names, leave_out, numbered: bool = False) -> tuple[dict[str, str], list[str], str]:
+def _numbers_text(leave_out) -> str | None:
+    """``leave_out`` as text of numbers alone, or None when it is not that.
+    A list whose items are all numbers, or numbers-only text, counts too."""
+    if isinstance(leave_out, str):
+        return leave_out if _NUMBERS_ONLY.fullmatch(leave_out) else None
+    if isinstance(leave_out, list) and leave_out and all(
+        (isinstance(item, int) and not isinstance(item, bool))
+        or (isinstance(item, str) and _NUMBERS_ONLY.fullmatch(item))
+        for item in leave_out
+    ):
+        return ",".join(str(item) for item in leave_out)
+    return None
+
+
+def _leave_out_numbers(text: str, highest: int | None) -> list[str]:
+    """Numbers to leave out, each as text, then any part that can't be read
+    (such as "5-"), as it was typed, so the preview lists it as ignored."""
+    numbers: list[str] = []
+    unreadable: list[str] = []
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if _NUMBER_PART.fullmatch(part):
+            numbers += [str(n) for n in parse_result_numbers(part, highest)]
+        else:
+            unreadable.append(part)
+    return numbers + unreadable
+
+
+def _parse_choices(
+    new_names, leave_out, numbered: bool = False, highest: int | None = None
+) -> tuple[dict[str, str], list[str], str]:
     """``new_names`` as a dict and ``leave_out`` as a list, or why not.
 
     Where the list is ``numbered``, a leave_out of numbers alone is read as
     result numbers are, ranges included, so "2-4" leaves out three files.
+    ``highest`` is the list's last number: a range goes one past it at most.
     """
     names = new_names if new_names not in (None, "") else {}
     if isinstance(names, str):
@@ -167,8 +202,9 @@ def _parse_choices(new_names, leave_out, numbered: bool = False) -> tuple[dict[s
             'it should get, for example {"/Samples/909 Kit/kick.wav": "909 kick"}. '
             "Nothing was copied or moved."
         )
-    if numbered and isinstance(leave_out, str) and _NUMBERS_ONLY.fullmatch(leave_out):
-        return names, [str(n) for n in parse_result_numbers(leave_out)], ""
+    numbers = _numbers_text(leave_out) if numbered else None
+    if numbers is not None:
+        return names, _leave_out_numbers(numbers, highest), ""
     return names, parse_filepaths(leave_out) if leave_out else [], ""
 
 
@@ -806,10 +842,12 @@ async def collect_search_results(
     after the folder it came from. A move can be undone with undo_change; copies are not
     recorded.
     """
-    names, out, choice_error = _parse_choices(new_names, leave_out, numbered=True)
+    saved = get_saved_list(search_code)
+    names, out, choice_error = _parse_choices(
+        new_names, leave_out, numbered=True, highest=len(saved.results) if saved else None
+    )
     if choice_error:
         return choice_error
-    saved = get_saved_list(search_code)
     if saved is None:
         # Never offers a code here: the newest one may be another chat's.
         problem = (
@@ -831,7 +869,7 @@ async def collect_search_results(
     if dest_error:
         return dest_error
 
-    indices = parse_result_numbers(result_numbers)
+    indices = parse_result_numbers(result_numbers, highest=len(listed))
     if not indices:
         return (
             f"ERROR: Could not parse result numbers from '{result_numbers}'. "
