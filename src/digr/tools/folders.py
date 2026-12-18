@@ -22,6 +22,7 @@ version that was copied, then the folders left empty, deepest first. Nothing
 is ever deleted with its contents in one go.
 """
 
+import asyncio
 import errno
 import json
 import ntpath
@@ -425,6 +426,8 @@ async def move_folder(
     step. To stop and remove Digr's unfinished copy (never the original), call with
     cancel=true (and the job_code, or the same folder and destination); it previews first.
     """
+    # The step's time runs from here, so reading and comparing the folder count too.
+    start = _clock()
     if job_code.strip():
         job = _find_job(job_code.strip().lower())
         if job is None:
@@ -433,11 +436,13 @@ async def move_folder(
                 "Ask for a new preview of the same move: it finds what was already copied "
                 "and reuses it."
             )
+        if job.code in _working:
+            return STILL_WORKING
         if cancel:
             return _cancel(job.src, job.target, confirm, preview_code)
         if not confirm:
             return _progress(job) + _carry_on(job)
-        return _run(job)
+        return await _run_apart(job, start)
 
     src, error = _full_folder(folder)
     if error:
@@ -465,6 +470,8 @@ async def move_folder(
     if target.name == src.name and (target.parent == src.parent or same_folder(target.parent, src.parent)):
         return f"Nothing to do: {src} already has that name in that place."
     if cancel:
+        if _working_on(src, target):
+            return STILL_WORKING
         return _cancel(src, target, confirm, preview_code)
 
     why = refusal(src, target)
@@ -508,7 +515,9 @@ async def move_folder(
         )
 
     if not same:
-        return _run(_start(kind, src, target, contents))
+        if _working_on(src, target):
+            return STILL_WORKING
+        return await _run_apart(_start(kind, src, target, contents), start)
     return _rename_whole(kind, src, target, contents)
 
 
@@ -1297,7 +1306,9 @@ def _remove_step(job: FolderJob, start: float) -> str:
             continue
         try:
             os.unlink(original)
-            job.removed += 1
+            # Finder's own files are never counted, here or in what was copied.
+            if kind != "finder":
+                job.removed += 1
         except OSError as e:
             job.kept.append(f"{original}: {e.strerror or e}")
     return ""
@@ -1330,11 +1341,37 @@ def _remove_empty_folders(folder: Path) -> list[str]:
     return left
 
 
-def _run(job: FolderJob) -> str:
+# Jobs part way through a step, by code. Kept apart from ``_jobs``, which a
+# step may leave (a stop) before it is over.
+_working: dict[str, FolderJob] = {}
+
+STILL_WORKING = (
+    "NOT DONE: Digr is still working on the last step of this move; ask again in a minute. "
+    "Nothing else was done."
+)
+
+
+def _working_on(src: Path, target: Path) -> bool:
+    """True when a job of this move is part way through a step."""
+    return any(_is_move(str(job.src), str(job.target), src, target) for job in list(_working.values()))
+
+
+async def _run_apart(job: FolderJob, start: float) -> str:
+    """Run one step in a worker thread, so other chats aren't held up while
+    files are copied. A second call for the job meanwhile is turned away."""
+    _working[job.code] = job
+    try:
+        return await asyncio.to_thread(_run, job, start)
+    finally:
+        _working.pop(job.code, None)
+
+
+def _run(job: FolderJob, start: float) -> str:
     """Carry a job on for one step, then save how far it got. A job that
     finished, stopped or was cancelled is no longer in ``_jobs``, and goes from
-    the store too: its hidden copy and marker carry what a new preview needs."""
-    reply = _step(job)
+    the store too: its hidden copy and marker carry what a new preview needs.
+    ``start`` is when the call began; the step stops ``STEP_SECONDS`` after."""
+    reply = _step(job, start)
     if _jobs.get(job.code) is job:
         _remember(job)
     else:
@@ -1342,9 +1379,8 @@ def _run(job: FolderJob) -> str:
     return reply
 
 
-def _step(job: FolderJob) -> str:
+def _step(job: FolderJob, start: float) -> str:
     """One step of a job."""
-    start = _clock()
     # Asked again at every step: a library added over the folder, or the
     # folder swapped for a shortcut, since the last one.
     why = refusal(job.src, job.target)
@@ -1354,6 +1390,10 @@ def _step(job: FolderJob) -> str:
         stopped = _copy_step(job, start)
         if stopped:
             return stopped
+        # Naming checks every copy and flushes the drive; it waits for the
+        # next step rather than run past this one's time.
+        if _clock() - start >= STEP_SECONDS:
+            return _progress(job) + _carry_on(job)
         stopped = _name_it(job)
         if stopped:
             return stopped
@@ -1422,7 +1462,7 @@ def _cancel(src: Path, target: Path, confirm: bool, preview_code: str) -> str:
     reason = why_not_approved(preview_code, action, [], tuple(removable)) if confirm else ""
     if not confirm or reason:
         code = save_preview(action, [], tuple(removable))
-        text = _turned_down(reason, "removed").replace("moved", "removed")
+        text = _turned_down(reason, "removed")
         text += (
             f"PREVIEW -- CANCEL the unfinished move of {src}\n"
             f"Remove Digr's unfinished copy in {hidden}: {len(removable)} file(s) it wrote "
@@ -1469,13 +1509,14 @@ def _inside(hidden: Path, relative: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def undo_folder(entry: dict, change: int, listing: str, when: str, confirm: bool, preview_code: str) -> str:
+async def undo_folder(entry: dict, change: int, listing: str, when: str, confirm: bool, preview_code: str) -> str:
     """Preview, then put back, a folder move or rename from the history.
 
     The same checks and the same ways of moving as the move being undone: one
     rename on a drive, steps across drives. Whatever is inside the folder now
     goes back with it, and the preview says when that differs from the move.
     """
+    start = _clock()
     pair = entry["renames"][0]
     old, current = Path(pair["from"]), Path(pair["to"])
     kind = entry["kind"]
@@ -1576,7 +1617,9 @@ def undo_folder(entry: dict, change: int, listing: str, when: str, confirm: bool
     except OSError as e:
         return f"NOT DONE: {old.parent} could not be made ({e.strerror or e}). Nothing was moved."
     if not same:
-        return _run(_start(kind, current, old, contents, undo_of=entry["id"]))
+        if _working_on(current, old):
+            return STILL_WORKING
+        return await _run_apart(_start(kind, current, old, contents, undo_of=entry["id"]), start)
     taken = name_taken(current, old)
     if taken:
         return f"NOT DONE: {taken} since the preview. Nothing was moved; the change stays in the history."

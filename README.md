@@ -94,8 +94,8 @@ edit. Remove one the same way: "remove the Packs library."
 | `sort_samples` | Sort into categorized subfolders |
 
 Every move and rename Digr makes is logged, and `undo_change` can put back any
-of the recent ones, picked from a list, so a change gone wrong is never stranded.
-Copies are not logged.
+of the recent ones, picked from a list. One waits until any newer change to the
+same files is undone first. Copies are not logged.
 
 Search results and folder listings are grouped by folder: each folder is
 printed once with its full path, and a file's full path is the folder line

@@ -151,7 +151,7 @@ async def undo_change(
     when = _when(entry)
     pairs = entry["renames"]
     if kind in (FOLDER_MOVE, FOLDER_RENAME):
-        return undo_folder(entry, change, listing, when, confirm, preview_code)
+        return await undo_folder(entry, change, listing, when, confirm, preview_code)
 
     # Checked BEFORE anything moves, so the preview tells the truth about what
     # confirm would do. lexists, not exists: a shortcut is checked itself, not
