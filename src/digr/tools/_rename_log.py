@@ -152,9 +152,11 @@ def _write_batches(items: list) -> None:
     if len(entries) > MAX_BATCHES:
         items = items[entries[-MAX_BATCHES]:]
     lines = [item if isinstance(item, str) else json.dumps(item) for item in items]
-    content = "".join(line + "\n" for line in lines)
+    _replace_file(history_path(), "".join(line + "\n" for line in lines))
 
-    path = history_path()
+
+def _replace_file(path: Path, content: str) -> None:
+    """Write ``content`` as a whole new file, then swap it in for ``path``."""
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
     try:
@@ -164,7 +166,7 @@ def _write_batches(items: list) -> None:
             os.fsync(f.fileno())
         os.replace(temp, path)
         # The swap is a rename: until the folder is written, a crash can bring
-        # back the old history, without the change about to be made.
+        # back the old file, without the change about to be made.
         _shared.force_folder_to_disk(path.parent)
     except BaseException:
         try:
@@ -238,3 +240,55 @@ def finish_change(change_id: str, done, **details) -> bool:
     except OSError:
         return False
     return True
+
+
+# ---------------------------------------------------------------------------
+# Unfinished folder moves
+# ---------------------------------------------------------------------------
+
+# Each folder move to another drive that is part way, by its job code, so a
+# restart of Digr doesn't lose the code. Its hidden copy and marker are on the
+# drive either way; this is what carrying on needs besides them.
+FOLDER_JOBS_FILENAME = "folder_jobs.json"
+
+
+def folder_jobs_path() -> Path:
+    return default_config_dir() / FOLDER_JOBS_FILENAME
+
+
+def saved_folder_jobs() -> dict[str, dict]:
+    """Every saved unfinished folder move, oldest first. A store that can't be
+    read counts as empty: it only spares the user a new preview."""
+    try:
+        jobs = json.loads(folder_jobs_path().read_text(encoding="utf-8", errors="surrogateescape"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(jobs, dict):
+        return {}
+    return {code: job for code, job in jobs.items() if isinstance(job, dict)}
+
+
+def save_folder_job(code: str, job: dict, keep: int) -> list[str]:
+    """Save one job, newest last, keeping at most ``keep``. Returns the codes
+    of the oldest ones dropped to make room.
+
+    One job is read, changed and written at a time: two Digrs (Claude Desktop's
+    and Claude Code's) share this folder, and neither may write the other's
+    jobs away.
+    """
+    jobs = saved_folder_jobs()
+    jobs.pop(code, None)
+    jobs[code] = job
+    dropped = list(jobs)[: max(0, len(jobs) - keep)]
+    for old in dropped:
+        del jobs[old]
+    _replace_file(folder_jobs_path(), json.dumps(jobs))
+    return dropped
+
+
+def forget_folder_job(code: str) -> None:
+    """Remove a job that finished, stopped or was cancelled."""
+    jobs = saved_folder_jobs()
+    if code in jobs:
+        del jobs[code]
+        _replace_file(folder_jobs_path(), json.dumps(jobs))

@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import _shared
+from . import _rename_log
 from ._rename_log import FOLDER_MOVE, FOLDER_RENAME, HistoryError, begin_change, finish_change
 from ._shared import (
     _PROGRAM_FOLDER_VARIABLES,
@@ -153,6 +154,12 @@ def _within(inner: Path, outer: Path) -> bool:
     """True when ``inner`` is ``outer`` or somewhere inside it, on the disk."""
     one, two = _name_key(_real(inner)), _name_key(_real(outer))
     return one == two or one.startswith(two.rstrip(os.sep) + os.sep)
+
+
+def _same_path(one: Path, two: Path) -> bool:
+    """True when two paths are one place, however each was typed: asked of
+    the disk when both are there, compared as real paths when not."""
+    return same_folder(one, two) or _name_key(_real(one)) == _name_key(_real(two))
 
 
 def refusal(folder: Path, target: Path) -> str:
@@ -325,12 +332,12 @@ async def move_folder(
     cancel=true (and the job_code, or the same folder and destination); it previews first.
     """
     if job_code.strip():
-        job = _jobs.get(job_code.strip().lower())
+        job = _find_job(job_code.strip().lower())
         if job is None:
             return (
                 f"ERROR: There is no unfinished move with the job code '{job_code.strip()}'. "
-                "Digr forgets job codes when it restarts. Ask for a new preview of the same "
-                "move: it finds what was already copied and reuses it."
+                "Ask for a new preview of the same move: it finds what was already copied "
+                "and reuses it."
             )
         if cancel:
             return _cancel(job.src, job.target, confirm, preview_code)
@@ -369,6 +376,9 @@ async def move_folder(
         return f"NOT DONE: {src} can't be moved, because {why}. Nothing was moved."
     taken = name_taken(src, target)
     if taken:
+        pending = _removing(lambda job: not job.undo_of and _same_path(job.src, src) and _same_path(job.target, target))
+        if pending:
+            return _finish_hint(pending)
         return (
             f"NOT DONE: {taken}. Nothing was moved. A folder is never merged into another, "
             "numbered or put in place of one.\nAsk the user for another name and pass it "
@@ -594,6 +604,132 @@ class FolderJob:
         return sum(1 for item in self.items if item[1] in ("file", "shortcut") and item[0] in self.done)
 
 
+def _saved(job: FolderJob) -> dict:
+    """A job as the store keeps it."""
+    return {
+        "code": job.code,
+        "kind": job.kind,
+        "source": str(job.src),
+        "target": str(job.target),
+        "items": [list(item) for item in job.items],
+        "files": job.files,
+        "size": job.size,
+        "undo_of": job.undo_of,
+        "phase": job.phase,
+        "done": {k: list(v) if isinstance(v, tuple) else v for k, v in job.done.items()},
+        "written": job.written,
+        "copied_bytes": job.copied_bytes,
+        "change_id": job.change_id,
+        "removed": job.removed,
+        "kept": job.kept,
+        "job": job.job_id,
+    }
+
+
+def _from_saved(data: dict) -> FolderJob | None:
+    """A job read back from the store, or None when it can't be one."""
+    try:
+        items = [tuple(item) for item in data["items"]]
+        job = FolderJob(
+            code=str(data["code"]),
+            kind=data["kind"],
+            src=Path(data["source"]),
+            target=Path(data["target"]),
+            # The yes covered everything but Finder's own files, in the same order.
+            entries=tuple(item for item in items if item[1] != "finder"),
+            files=int(data["files"]),
+            size=int(data["size"]),
+            items=items,
+            undo_of=str(data.get("undo_of", "")),
+            phase=data["phase"],
+            done={k: tuple(v) if isinstance(v, list) else v for k, v in data["done"].items()},
+            written=[w for w in data["written"] if isinstance(w, str)],
+            copied_bytes=int(data["copied_bytes"]),
+            change_id=str(data["change_id"]),
+            removed=int(data["removed"]),
+            kept=[k for k in data["kept"] if isinstance(k, str)],
+            job_id=str(data["job"]),
+        )
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+        return None
+    if job.kind not in (FOLDER_MOVE, FOLDER_RENAME) or job.phase not in ("copy", "remove"):
+        return None
+    return job
+
+
+def _remember(job: FolderJob) -> None:
+    """Keep a job in memory and in the store, dropping the oldest past ``MAX_JOBS``."""
+    _jobs.pop(job.code, None)
+    _jobs[job.code] = job
+    while len(_jobs) > MAX_JOBS:
+        del _jobs[next(iter(_jobs))]
+    try:
+        dropped = _rename_log.save_folder_job(job.code, _saved(job), MAX_JOBS)
+    except OSError:
+        # Carrying on still works until Digr restarts; a new preview reuses the copy after.
+        return
+    for code in dropped:
+        _jobs.pop(code, None)
+
+
+def _drop(code: str) -> None:
+    """Forget a job that finished, stopped or was cancelled, in memory and in the store."""
+    _jobs.pop(code, None)
+    try:
+        _rename_log.forget_folder_job(code)
+    except OSError:
+        pass
+
+
+def _find_job(code: str) -> FolderJob | None:
+    """The unfinished job with this code: in memory, else saved before a restart."""
+    job = _jobs.get(code)
+    if job is None:
+        saved = _rename_log.saved_folder_jobs().get(code)
+        job = _from_saved(saved) if saved else None
+        if job is not None:
+            _jobs[code] = job
+            while len(_jobs) > MAX_JOBS:
+                del _jobs[next(iter(_jobs))]
+    return job
+
+
+def _removing(matches) -> FolderJob | None:
+    """A job, in memory or saved, that has its real name and is removing
+    originals, for which ``matches(job)`` is true."""
+    jobs = list(_jobs.values())
+    for code, data in _rename_log.saved_folder_jobs().items():
+        if code not in _jobs:
+            job = _from_saved(data)
+            if job is not None:
+                jobs.append(job)
+    return next((job for job in jobs if job.phase == "remove" and matches(job)), None)
+
+
+def _job_for(src: Path, target: Path) -> FolderJob | None:
+    """The unfinished job of this move: in memory, else saved before a restart."""
+    job = next((j for j in _jobs.values() if j.src == src and j.target == target), None)
+    if job is None:
+        for code, data in _rename_log.saved_folder_jobs().items():
+            if data.get("source") == str(src) and data.get("target") == str(target):
+                return _find_job(code)
+    return job
+
+
+def _left_to_remove(job: FolderJob) -> int:
+    return sum(1 for item in job.items if item[1] in ("file", "shortcut") and item[0] in job.done)
+
+
+def _finish_hint(job: FolderJob) -> str:
+    """Why a name is taken when the taker is this very move, part way."""
+    what, tool = ("undo", "undo_change") if job.undo_of else ("move", "move_folder")
+    return (
+        f"NOT DONE: This {what} already has its real name at {job.target}; "
+        f"{_left_to_remove(job):,} original(s) are still to be removed from {job.src}. "
+        f'Nothing else was moved.\nTo finish, call {tool}(job_code="{job.code}", confirm=true).'
+    )
+
+
 def _new_job_code() -> str:
     code = ""
     while not code or code in _jobs:
@@ -692,7 +828,10 @@ def _start(kind: str, src: Path, target: Path, contents: Contents, undo_of: str 
     # never write into one hidden folder.
     for code, other in list(_jobs.items()):
         if other.src == src and other.target == target:
-            del _jobs[code]
+            _drop(code)
+    for code, data in _rename_log.saved_folder_jobs().items():
+        if data.get("source") == str(src) and data.get("target") == str(target):
+            _drop(code)
     marker = _ours(job.hidden, src, target)
     if marker:
         job.written = [w for w in marker.get("written", []) if isinstance(w, str)]
@@ -706,9 +845,7 @@ def _start(kind: str, src: Path, target: Path, contents: Contents, undo_of: str 
             for relative, state in _reusable(job.hidden, src, items).items():
                 job.done[relative] = state
                 job.copied_bytes += state[0]
-    _jobs[job.code] = job
-    while len(_jobs) > MAX_JOBS:
-        del _jobs[next(iter(_jobs))]
+    _remember(job)
     return job
 
 
@@ -996,7 +1133,19 @@ def _remove_empty_folders(folder: Path) -> list[str]:
 
 
 def _run(job: FolderJob) -> str:
-    """Carry a job on for one step."""
+    """Carry a job on for one step, then save how far it got. A job that
+    finished, stopped or was cancelled is no longer in ``_jobs``, and goes from
+    the store too: its hidden copy and marker carry what a new preview needs."""
+    reply = _step(job)
+    if _jobs.get(job.code) is job:
+        _remember(job)
+    else:
+        _drop(job.code)
+    return reply
+
+
+def _step(job: FolderJob) -> str:
+    """One step of a job."""
     start = _clock()
     if job.phase == "copy":
         stopped = _copy_step(job, start)
@@ -1043,7 +1192,7 @@ def _cancel(src: Path, target: Path, confirm: bool, preview_code: str) -> str:
     """Preview, then remove, Digr's own unfinished copy of a move. The original
     is never touched."""
     hidden = _hidden(target)
-    job = next((j for j in _jobs.values() if j.src == src and j.target == target), None)
+    job = _job_for(src, target)
     if job is not None and job.phase != "copy":
         return (
             "NOT DONE: every file has already arrived and the folder has its real name, so "
@@ -1075,7 +1224,7 @@ def _cancel(src: Path, target: Path, confirm: bool, preview_code: str) -> str:
         )
         return text
     if job is not None:
-        _jobs.pop(job.code, None)
+        _drop(job.code)
     for relative in removable:
         try:
             os.unlink(hidden / relative)
@@ -1130,6 +1279,10 @@ def undo_folder(entry: dict, change: int, listing: str, when: str, confirm: bool
         )
 
     taken = name_taken(current, old)
+    if taken:
+        pending = _removing(lambda job: job.undo_of == entry["id"])
+        if pending:
+            return head + _finish_hint(pending)
     why = refusal(current, old) or (f"the name {old.name} is taken there ({taken})" if taken else "")
     if why:
         return head + (
