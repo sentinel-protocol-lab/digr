@@ -1103,7 +1103,8 @@ def copy_or_move(
 
 
 # The start of every temporary name Digr writes. A forced quit can leave one
-# behind; previews of that folder point them out, and Digr never deletes them.
+# behind; previews of that folder point them out, and Digr never deletes them,
+# except inside the hidden folder of one of its own folder moves.
 TEMP_PREFIX = ".digr-"
 _TEMP_LETTERS = string.ascii_lowercase + string.digits
 

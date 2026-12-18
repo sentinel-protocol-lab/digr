@@ -458,6 +458,13 @@ def _approval_lines(action: str, changes: list[tuple[Path, Path]], doing: str = 
 # Windows refuses a path this long unless long paths have been switched on.
 WINDOWS_PATH_LIMIT = 260
 
+# Over a list of Digr's temporary names in a destination. Not "safe to delete":
+# one may be a move that is still going, or the only copy after a crash.
+LEFTOVERS_HEADING = (
+    "Unfinished copies found in the destination. One may belong to a move that is still "
+    "going, or be the only copy after a crash: check before deleting it"
+)
+
 # Said before every move or rename of files a project could be using.
 PROJECTS_LINE = (
     "Projects that use {these} may not find {them} after the {change}: the "
@@ -492,11 +499,7 @@ def _warnings(plan: _Outcome, move: bool) -> str:
         if is_leftover(name)
     )
     if leftovers:
-        text += _name_list(
-            "Unfinished copies found in the destination, probably left when Digr was "
-            "stopped part way. Digr never deletes them; they can be deleted by hand",
-            leftovers,
-        )
+        text += _name_list(LEFTOVERS_HEADING, leftovers)
 
     if _shared.ON_WINDOWS:
         long_paths = [str(t) for _, t in changes if len(str(t)) >= WINDOWS_PATH_LIMIT]
