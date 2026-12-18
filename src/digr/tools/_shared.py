@@ -305,11 +305,12 @@ def file_state(path: Path) -> tuple[int, int] | None:
     return (info.st_size, info.st_mtime_ns)
 
 
-def _as_shown(action: str, changes: list[tuple[Path, Path]]) -> tuple:
+def _as_shown(action: str, changes: list[tuple[Path, Path]], contents: tuple = ()) -> tuple:
     """Everything a preview promised: each file as it is now, and its new path.
 
     The real folder is kept beside the path as typed, because a shortcut can be
-    pointed somewhere else and still read the same.
+    pointed somewhere else and still read the same. ``contents`` is everything
+    inside a folder being moved, so a yes covers exactly what was shown.
     """
     return (
         action,
@@ -317,19 +318,24 @@ def _as_shown(action: str, changes: list[tuple[Path, Path]]) -> tuple:
             (str(old), file_state(old), str(new), os.path.realpath(new.parent))
             for old, new in changes
         ),
+        contents,
     )
 
 
-def save_preview(action: str, changes: list[tuple[Path, Path]]) -> str:
+def save_preview(
+    action: str, changes: list[tuple[Path, Path]], contents: tuple = ()
+) -> str:
     """Remember what a preview showed and return the code that approves it."""
     code = _new_code()
-    _previews[code] = _as_shown(action, changes)
+    _previews[code] = _as_shown(action, changes, contents)
     while len(_previews) > MAX_PREVIEWS:
         del _previews[next(iter(_previews))]
     return code
 
 
-def why_not_approved(code: str, action: str, changes: list[tuple[Path, Path]]) -> str:
+def why_not_approved(
+    code: str, action: str, changes: list[tuple[Path, Path]], contents: tuple = ()
+) -> str:
     """Why these changes may not go ahead, or "" when their preview was shown.
 
     An accepted code is used up here, so one preview allows one run.
@@ -339,8 +345,11 @@ def why_not_approved(code: str, action: str, changes: list[tuple[Path, Path]]) -
         return "no preview code was given"
     if code not in _previews:
         return f"no preview is waiting with the code '{code}'"
-    if _previews[code] != _as_shown(action, changes):
+    shown = _previews[code]
+    if shown[:2] != _as_shown(action, changes)[:2]:
         return "the files, their new places or their names are not the ones in that preview"
+    if shown[2] != contents:
+        return "something inside the folder was added, removed or changed since that preview"
     del _previews[code]
     return ""
 

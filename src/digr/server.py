@@ -17,6 +17,7 @@ from .tools.browse import (
     list_libraries,
     remove_library,
 )
+from .tools.folders import move_folder
 from .tools.organize import (
     collect_samples,
     collect_search_results,
@@ -134,5 +135,6 @@ def create_server(config: Config | None = None) -> MCPServer:
     mcp.tool()(collect_search_results)
     mcp.tool()(rename_with_metadata)
     mcp.tool()(sort_samples)
+    mcp.tool()(move_folder)
 
     return mcp
