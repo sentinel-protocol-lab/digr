@@ -1,6 +1,7 @@
 """Shared utilities for all tools: search engine, file helpers, state cache."""
 
 import errno
+import hashlib
 import heapq
 import json
 import ntpath
@@ -311,7 +312,9 @@ def _as_shown(action: str, changes: list[tuple[Path, Path]], contents: tuple = (
 
     The real folder is kept beside the path as typed, because a shortcut can be
     pointed somewhere else and still read the same. ``contents`` is everything
-    inside a folder being moved, so a yes covers exactly what was shown.
+    inside a folder being moved, so a yes covers exactly what was shown. Only
+    its fingerprint is kept: a folder can hold tens of thousands of files, and
+    up to ``MAX_PREVIEWS`` previews wait at once.
     """
     return (
         action,
@@ -319,8 +322,13 @@ def _as_shown(action: str, changes: list[tuple[Path, Path]], contents: tuple = (
             (str(old), file_state(old), str(new), os.path.realpath(new.parent))
             for old, new in changes
         ),
-        contents,
+        _fingerprint(contents),
     )
+
+
+def _fingerprint(contents: tuple) -> str:
+    """A short digest that changes whenever anything in ``contents`` does."""
+    return hashlib.sha256(repr(contents).encode("utf-8", "surrogateescape")).hexdigest()
 
 
 def save_preview(
@@ -349,7 +357,7 @@ def why_not_approved(
     shown = _previews[code]
     if shown[:2] != _as_shown(action, changes)[:2]:
         return "the files, their new places or their names are not the ones in that preview"
-    if shown[2] != contents:
+    if shown[2] != _fingerprint(contents):
         return "something inside the folder was added, removed or changed since that preview"
     del _previews[code]
     return ""

@@ -24,6 +24,7 @@ is ever deleted with its contents in one go.
 
 import errno
 import json
+import ntpath
 import os
 import secrets
 import shutil
@@ -57,7 +58,13 @@ from ._shared import (
     why_not_approved,
 )
 from ..platform_detect import default_config_dir
-from .organize import LEFTOVERS_HEADING, PROJECTS_LINE, _name_list, _turned_down
+from .organize import (
+    LEFTOVERS_HEADING,
+    PROJECTS_LINE,
+    WINDOWS_PATH_LIMIT,
+    _name_list,
+    _turned_down,
+)
 
 # The most folders listed inside a preview. The totals always cover everything.
 FOLDERS_LISTED = 40
@@ -310,6 +317,7 @@ def _preview(
         text += "\nSame drive: the folder is renamed in one step, so no file is copied.\n"
     else:
         text += other_drive
+    text += _folder_warnings(folder, target, contents)
     program = installed_program(folder)
     if program:
         text += (
@@ -329,6 +337,42 @@ def _preview(
         these="samples in this folder", them="them", change="rename" if renaming else "move"
     ) + "\n"
     return text
+
+
+def _folder_warnings(folder: Path, target: Path, contents: Contents) -> str:
+    """What a folder preview must point out, as a file preview does: paths
+    Windows may refuse, and shortcuts that will point nowhere after the move."""
+    text = ""
+    if _shared.ON_WINDOWS:
+        long_paths = [
+            str(target / entry[0]) for entry in contents.entries
+            if len(str(target / entry[0])) >= WINDOWS_PATH_LIMIT
+        ]
+        text += _name_list(
+            f"WARNING: these paths would be {WINDOWS_PATH_LIMIT} characters or longer, "
+            "which Windows may refuse. A shorter destination or name avoids it",
+            long_paths,
+        )
+    # Renamed where it is, a shortcut out of the folder still finds its way.
+    if not same_folder(folder.parent, target.parent):
+        leaving = [
+            str(folder / entry[0]) for entry in contents.entries
+            if entry[1] == "shortcut" and _leaves(entry[0], entry[2])
+        ]
+        text += _name_list(
+            "WARNING: these shortcuts point to a place relative to their own folder, outside "
+            "the folder being moved, so after the move they will point nowhere",
+            leaving,
+        )
+    return text
+
+
+def _leaves(relative: str, points_to: str) -> bool:
+    """True for a shortcut at ``relative`` whose relative target is outside
+    the folder it is in. One with a full path never is: joined to a folder,
+    a full path stays itself."""
+    where = os.path.normpath(os.path.join(os.path.dirname(relative), points_to))
+    return where == os.pardir or where.startswith(os.pardir + os.sep)
 
 
 def _what_is_approved(kind: str, folder: Path, target: Path) -> str:
@@ -806,6 +850,53 @@ def _new_job_code() -> str:
     return code
 
 
+# Used when the drive won't say how big its blocks are: the most common size.
+DEFAULT_BLOCK = 4096
+
+
+def _block_size(path: Path) -> int:
+    """The smallest piece of the drive at ``path`` a file takes up, in bytes.
+
+    A 1-byte file still takes a whole block, so a folder of many small files
+    needs more room than its sizes add up to.
+    """
+    while True:
+        try:
+            if _shared.ON_WINDOWS:
+                size = _windows_cluster(path)
+            else:
+                size = os.statvfs(path).f_frsize
+            return size if size > 0 else DEFAULT_BLOCK
+        except (OSError, AttributeError, ValueError):
+            if path.parent == path:
+                return DEFAULT_BLOCK
+            path = path.parent
+
+
+def _windows_cluster(path: Path) -> int:
+    """The cluster size of the Windows drive ``path`` is on."""
+    import ctypes
+
+    drive = ntpath.splitdrive(os.path.abspath(path))[0]
+    sectors, sector_bytes, free, total = (ctypes.c_ulong() for _ in range(4))
+    if not ctypes.windll.kernel32.GetDiskFreeSpaceW(
+        ctypes.c_wchar_p(drive + "\\"),
+        ctypes.byref(sectors), ctypes.byref(sector_bytes), ctypes.byref(free), ctypes.byref(total),
+    ):
+        raise OSError("the drive did not say its cluster size")
+    return sectors.value * sector_bytes.value
+
+
+def _space_needed(contents: Contents, reuse: dict, block: int) -> int:
+    """Room the copy takes on a drive with ``block``-byte blocks: each file
+    not already copied, rounded up to whole blocks."""
+    return sum(
+        -(-entry[2] // block) * block
+        for entry in contents.entries
+        if entry[1] == "file" and entry[0] not in reuse
+    )
+
+
 def _free_space(path: Path) -> int | None:
     while True:
         try:
@@ -835,7 +926,7 @@ def _other_drive_lines(src: Path, target: Path, contents: Contents) -> tuple[str
                 "this move. Digr never touches it. Nothing was moved."
             )
         reuse = _reusable(hidden, src, items)
-    needed = contents.size - sum(state[0] for state in reuse.values())
+    needed = _space_needed(contents, reuse, _block_size(target.parent))
     free = _free_space(target.parent)
     text += f"{human_size(free) if free is not None else 'unknown'} free there"
     text += f", {human_size(needed)} needed.\n"
@@ -1468,6 +1559,7 @@ def undo_folder(entry: dict, change: int, listing: str, when: str, confirm: bool
             text += "Same drive: the folder is renamed in one step, so no file is copied.\n"
         else:
             text += other_drive
+        text += _folder_warnings(current, old, contents)
         text += "\n" + PROJECTS_LINE.format(
             these="samples in this folder", them="them",
             change="rename" if kind == FOLDER_RENAME else "move",

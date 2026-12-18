@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import unicodedata
 from collections import Counter
 from collections.abc import Sequence
@@ -142,8 +143,16 @@ def _plan(jobs: list[_Job]) -> _Outcome:
     )
 
 
-def _parse_choices(new_names, leave_out) -> tuple[dict[str, str], list[str], str]:
-    """``new_names`` as a dict and ``leave_out`` as a list, or why not."""
+# A leave_out of numbers alone: "3", "1,4" or "2-5, 7".
+_NUMBERS_ONLY = re.compile(r"[\d,\-\s]*\d[\d,\-\s]*")
+
+
+def _parse_choices(new_names, leave_out, numbered: bool = False) -> tuple[dict[str, str], list[str], str]:
+    """``new_names`` as a dict and ``leave_out`` as a list, or why not.
+
+    Where the list is ``numbered``, a leave_out of numbers alone is read as
+    result numbers are, ranges included, so "2-4" leaves out three files.
+    """
     names = new_names if new_names not in (None, "") else {}
     if isinstance(names, str):
         try:
@@ -158,6 +167,8 @@ def _parse_choices(new_names, leave_out) -> tuple[dict[str, str], list[str], str
             'it should get, for example {"/Samples/909 Kit/kick.wav": "909 kick"}. '
             "Nothing was copied or moved."
         )
+    if numbered and isinstance(leave_out, str) and _NUMBERS_ONLY.fullmatch(leave_out):
+        return names, [str(n) for n in parse_result_numbers(leave_out)], ""
     return names, parse_filepaths(leave_out) if leave_out else [], ""
 
 
@@ -795,7 +806,7 @@ async def collect_search_results(
     after the folder it came from. A move can be undone with undo_change; copies are not
     recorded.
     """
-    names, out, choice_error = _parse_choices(new_names, leave_out)
+    names, out, choice_error = _parse_choices(new_names, leave_out, numbered=True)
     if choice_error:
         return choice_error
     saved = get_saved_list(search_code)
