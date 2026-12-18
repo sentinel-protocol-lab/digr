@@ -3,6 +3,7 @@ as connected, a folder move is saved the moment it has its real name, and a
 range past the end of a list shows as not in it.
 """
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,7 @@ from tests.test_small_edges import _preview, four_kicks  # noqa: F401 (fixtures)
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows splits these Mac and Linux paths differently")
 @pytest.mark.parametrize(
     "mounted, present",
     [
@@ -40,6 +42,7 @@ def test_a_linux_drive_mounted_above_its_label_folder_counts_as_connected(mounte
     assert drive_missing(Path(mounted, "Drums", "kick.wav")) is False
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows splits these Mac and Linux paths differently")
 def test_the_hint_on_linux_names_no_drive(monkeypatch):
     _platform(monkeypatch, "linux")
 

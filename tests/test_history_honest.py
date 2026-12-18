@@ -4,6 +4,7 @@ drives are judged by what is mounted, and undo's replies say what can be done.
 
 import errno
 import os
+import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -135,6 +136,7 @@ def _platform(monkeypatch, name, present=(), mounted=(), shortcuts=()):
     monkeypatch.setattr(os.path, "islink", lambda path: str(path) in shortcuts)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows splits these Mac and Linux paths differently")
 @pytest.mark.parametrize(
     "system, root",
     [("mac", "/Volumes/Kits"), ("linux", "/mnt/Kits"), ("linux", "/media/someone/Kits")],
@@ -152,6 +154,7 @@ def test_a_drive_top_that_is_a_shortcut_counts_as_connected(monkeypatch):
     assert drive_missing(Path(root, "Users", "kick.wav")) is False
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows splits these Mac and Linux paths differently")
 def test_an_unplugged_drive_says_how_to_bring_back_one_with_another_name(monkeypatch):
     _platform(monkeypatch, "mac")
 

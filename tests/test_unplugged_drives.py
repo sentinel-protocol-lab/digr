@@ -6,6 +6,7 @@ no real drive is needed.
 """
 
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -37,6 +38,7 @@ def _platform(monkeypatch, name, present=()):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows splits these Mac and Linux paths differently")
 @pytest.mark.parametrize(
     "path, missing",
     [
@@ -65,6 +67,7 @@ def test_a_missing_drive_on_windows(path, missing, monkeypatch):
     assert drive_missing(Path(path)) is missing
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows splits these Mac and Linux paths differently")
 @pytest.mark.parametrize(
     "path, missing",
     [
