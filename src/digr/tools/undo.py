@@ -26,7 +26,7 @@ from ._rename_log import (
     finish_change,
     read_history,
 )
-from ._shared import _name_key, file_state, why_not_approved
+from ._shared import Place, _name_key, copy_or_move, file_state, why_not_approved
 from .organize import _CHANGED, _approval_lines, _turned_down
 
 # How many changes the preview lists. The rest are counted.
@@ -87,6 +87,11 @@ def _restore(kind: str, current: Path, old: Path) -> None:
     """Put one file back under its old path."""
     if kind == FILE_RENAME:
         current.rename(old)
+        return
+    if kind == FILE_MOVE:
+        # The same safe move as the one being undone: across drives it copies,
+        # checks, and only then deletes.
+        copy_or_move(current, old.parent, move=True, place=Place(old))
         return
     raise ValueError(f"Digr cannot undo a {kind} yet")
 

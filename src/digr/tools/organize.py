@@ -19,6 +19,7 @@ from ._query import (
     parse_query,
 )
 from ._rename_log import (
+    FILE_MOVE,
     FILE_RENAME,
     HistoryError,
     begin_change,
@@ -70,6 +71,10 @@ class _Outcome:
     errors: list[str] = field(default_factory=list)
     # In a plan, the version of each file the preview was about.
     states: list[tuple[int, int] | None] = field(default_factory=list)
+    # Why a move was turned down before any file was touched, or "".
+    refused: str = ""
+    # Whether the undo history was updated with what the move really did.
+    history_saved: bool = True
 
     @property
     def done(self) -> int:
@@ -150,6 +155,20 @@ def _transfer(jobs: list[_Job], move: bool, plan: _Outcome | None = None) -> _Ou
     written, so the reply is right even if the folder changed since the preview.
     """
     outcome = _Outcome(jobs)
+    # A move is written down before the first file goes, so none ever moves
+    # without the record that undoes it. Copies are not recorded: undoing one
+    # would mean deleting files, and the reply already says where they went.
+    change_id = ""
+    if move and plan and plan.changes:
+        try:
+            change_id = begin_change(FILE_MOVE, plan.changes)
+        except HistoryError as e:
+            outcome.refused = (
+                f"NOT DONE: nothing was moved, because {e}. Without it the move could "
+                "not be undone.\nCheck that Digr's settings folder can be written to, "
+                "then ask again."
+            )
+            return outcome
     for i, job in enumerate(jobs):
         try:
             place = plan.places[i] if plan else choose_place(job.src, job.dest_dir)
@@ -160,7 +179,24 @@ def _transfer(jobs: list[_Job], move: bool, plan: _Outcome | None = None) -> _Ou
         except Exception as e:
             outcome.places.append(None)
             outcome.errors.append(f"{job.src.name}: {e}")
+    if change_id:
+        # Only files that really moved. One left in both places is not undone:
+        # its original is still where it was.
+        outcome.history_saved = finish_change(change_id, outcome.changes)
     return outcome
+
+
+def _undo_note(outcome: _Outcome, move: bool) -> str:
+    """How the reply to a move ends: the way to reverse it, or why there is none."""
+    if not move or not outcome.done:
+        return ""
+    if not outcome.history_saved:
+        return (
+            "\nWARNING: The undo history was saved before moving, but could not be "
+            "updated afterwards with what happened. undo_change() still checks each "
+            "file on the disk before moving it back.\n"
+        )
+    return "\nTo move these back, call undo_change().\n"
 
 
 def _check_still_as_planned(src: Path, place: Place, state: tuple[int, int] | None) -> None:
@@ -376,6 +412,8 @@ async def collect_samples(
 
     # Execute mode
     outcome = _transfer(jobs, move, plan)
+    if outcome.refused:
+        return outcome.refused
 
     action_past = "moved" if move else "copied"
     result = f"{action_past.capitalize()} {outcome.done}/{len(matches)} samples to {dest_path}\n"
@@ -384,7 +422,7 @@ async def collect_samples(
         result += f"\n{len(outcome.errors)} errors:\n"
         for err in outcome.errors:
             result += f"  - {err}\n"
-    return result
+    return result + _undo_note(outcome, move)
 
 
 async def copy_samples(
@@ -464,6 +502,8 @@ async def copy_samples(
 
     # Execute mode
     outcome = _transfer(jobs, move, plan)
+    if outcome.refused:
+        return outcome.refused
 
     action_past = "moved" if move else "copied"
     result = f"{action_past.capitalize()} {outcome.done}/{len(file_info)} file(s) to {dest_path}\n"
@@ -474,7 +514,7 @@ async def copy_samples(
         result += f"\n{len(outcome.errors)} error(s):\n"
         for err in outcome.errors:
             result += f"  - {err}\n"
-    return result
+    return result + _undo_note(outcome, move)
 
 
 async def collect_search_results(
@@ -571,6 +611,8 @@ async def collect_search_results(
 
     # Execute mode
     outcome = _transfer(jobs, move, plan)
+    if outcome.refused:
+        return outcome.refused
     outcome.errors += [f"{name}: no longer there" for name in gone]
 
     action_past = "moved" if move else "copied"
@@ -582,7 +624,7 @@ async def collect_search_results(
         result += f"\n{len(outcome.errors)} error(s):\n"
         for err in outcome.errors:
             result += f"  - {err}\n"
-    return result
+    return result + _undo_note(outcome, move)
 
 
 def _listing_key(path: Path) -> tuple:
@@ -965,6 +1007,8 @@ async def sort_samples(
 
     # Execute mode
     outcome = _transfer(jobs, move, plan)
+    if outcome.refused:
+        return outcome.refused
     summary = {cat: 0 for cat, files in sorted_files.items() if files}
     cat_of_job = [cat for cat, files in sorted_files.items() for _ in files]
     for cat, place in zip(cat_of_job, outcome.places):
@@ -982,4 +1026,4 @@ async def sort_samples(
         result += f"\n{len(outcome.errors)} errors:\n"
         for err in outcome.errors:
             result += f"  - {err}\n"
-    return result
+    return result + _undo_note(outcome, move)
