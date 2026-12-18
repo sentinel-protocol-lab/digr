@@ -36,7 +36,9 @@ from ._rename_log import FOLDER_MOVE, FOLDER_RENAME, HistoryError, begin_change,
 from ._shared import (
     _PROGRAM_FOLDER_VARIABLES,
     _PROGRAM_FOLDERS,
+    PLAIN_FLUSH,
     SAMPLE_SUFFIXES,
+    TEMP_PREFIX,
     _copy_whole,
     _name_key,
     check_destination,
@@ -44,7 +46,6 @@ from ._shared import (
     get_libraries,
     installed_program,
     is_junk_path,
-    TEMP_PREFIX,
     is_leftover,
     is_plain_name,
     same_drive,
@@ -814,7 +815,8 @@ def _copy_step(job: FolderJob, start: float) -> str:
             if kind == "shortcut":
                 os.symlink(now, copy)
             else:
-                _copy_whole(original, copy, force=True)
+                # An ordinary flush each: the drive gets one full flush before naming.
+                _copy_whole(original, copy, force=PLAIN_FLUSH)
         except OSError as e:
             return _stop(job, f"{relative} could not be copied ({e})")
         if relative not in job.written:
@@ -898,6 +900,11 @@ def _name_it(job: FolderJob) -> str:
             "Digr's unfinished copy is not what it copied",
             _name_list("Found in the hidden folder", problems),
         )
+    try:
+        # One full flush of the drive covers every file copied with an ordinary one.
+        _shared.force_folder_to_disk(job.hidden)
+    except OSError as e:
+        return _stop(job, f"the other drive did not confirm the copy was saved ({e.strerror or e})")
     taken = name_taken(job.src, job.target)
     if taken:
         return _stop(job, f"{taken} since the preview")
@@ -923,6 +930,16 @@ def _name_it(job: FolderJob) -> str:
 def _remove_step(job: FolderJob, start: float) -> str:
     """Remove the originals that were copied. Returns a reply when the step's
     time is up, or "" when they are all dealt with."""
+    try:
+        # The new name, forced to the drive before any original goes. Asked at
+        # every removal step, so one the drive didn't confirm is asked again.
+        _shared.force_folder_to_disk(job.target.parent)
+    except OSError as e:
+        return (
+            f"The folder has its real name, {job.target}, but the drive did not confirm "
+            f"the name was saved ({e.strerror or e}). Nothing was removed from the "
+            "original in this step.\n" + _carry_on(job)
+        )
     for item in reversed(job.items):
         relative, kind = item[0], item[1]
         if kind == "folder" or relative not in job.done:

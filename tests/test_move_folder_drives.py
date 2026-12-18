@@ -128,7 +128,7 @@ async def test_a_small_folder_moves_to_another_drive_in_one_reply(kits, tmp_path
 @pytest.mark.asyncio
 async def test_each_copied_file_is_forced_to_disk(kits, tmp_path, two_drives, monkeypatch):
     forced = []
-    monkeypatch.setattr(_shared, "force_to_disk", lambda path: forced.append(path))
+    monkeypatch.setattr(_shared, "force_to_disk", lambda path, full=True: forced.append(path))
 
     await _start(kits, tmp_path)
 

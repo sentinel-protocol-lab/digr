@@ -36,6 +36,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ..platform_detect import default_config_dir
+from . import _shared
 
 HISTORY_FILENAME = "rename_history.jsonl"
 
@@ -162,6 +163,9 @@ def _write_batches(items: list) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(temp, path)
+        # The swap is a rename: until the folder is written, a crash can bring
+        # back the old history, without the change about to be made.
+        _shared.force_folder_to_disk(path.parent)
     except BaseException:
         try:
             os.unlink(temp)

@@ -73,7 +73,8 @@ async def test_a_folder_moves_to_a_real_second_drive_and_back(tmp_path, second_d
     forced = []
     real_force = _shared.force_to_disk
     monkeypatch.setattr(
-        _shared, "force_to_disk", lambda path: (forced.append(path), real_force(path))[1]
+        _shared, "force_to_disk",
+        lambda path, full=True: (forced.append(path), real_force(path, full=full))[1],
     )
 
     assert not same_drive(kits.parent, second_drive)

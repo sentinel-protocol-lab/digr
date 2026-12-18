@@ -1132,35 +1132,79 @@ def _version(path: Path) -> tuple[int, int] | None:
     return (info.st_size, info.st_mtime_ns)
 
 
-def force_to_disk(path: Path) -> None:
+def _flush(fd: int, full: bool) -> None:
+    """Send what is waiting for ``fd`` to the drive.
+
+    On a Mac only the full flush reaches the drive itself; it empties the whole
+    drive's cache, so it is slow, and one after many files covers them all.
+    """
+    flag = getattr(fcntl, "F_FULLFSYNC", None) if full else None
+    if flag is not None:
+        try:
+            fcntl.fcntl(fd, flag)
+            return
+        except OSError:
+            pass
+    os.fsync(fd)
+
+
+def force_to_disk(path: Path, full: bool = True) -> None:
     """Make sure a file's contents are on the drive, not only on their way.
 
     Without this, a drive pulled out just after a move can lose the copy after
-    the original is already deleted. On a Mac only the full flush reaches the
-    drive itself.
+    the original is already deleted. ``full`` False is an ordinary flush, for
+    files that get one full flush of their drive later, before any original goes.
     """
     fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
     try:
-        full = getattr(fcntl, "F_FULLFSYNC", None)
-        if full is not None:
-            try:
-                fcntl.fcntl(fd, full)
-                return
-            except OSError:
-                pass
-        os.fsync(fd)
+        _flush(fd, full)
     finally:
         os.close(fd)
 
 
-def _copy_whole(src: Path, target: Path, force: bool = False) -> None:
+# What a drive or system says when it can't flush a folder. Nothing to wait for then.
+_CANNOT_FLUSH = {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EBADF}
+
+
+def force_folder_to_disk(folder: Path, full: bool = True) -> None:
+    """Make sure a folder's list of names is on the drive.
+
+    A rename changes the folder, not the file: until the folder is written, a
+    drive pulled out can lose the new name, after the original is deleted.
+    Windows has no way to open a folder for this, so it does nothing there.
+    """
+    if ON_WINDOWS:
+        return
+    try:
+        fd = os.open(folder, os.O_RDONLY)
+    except OSError as e:
+        if e.errno in _CANNOT_FLUSH:
+            return
+        raise
+    try:
+        _flush(fd, full)
+    except OSError as e:
+        if e.errno not in _CANNOT_FLUSH:
+            raise
+    finally:
+        os.close(fd)
+
+
+# ``_copy_whole(force=PLAIN_FLUSH)``: each file gets an ordinary flush, for a
+# folder move that gives its whole drive one full flush before any original goes.
+PLAIN_FLUSH = "plain"
+
+
+def _copy_whole(src: Path, target: Path, force: bool | str = False) -> None:
     """Copy a file so that ``target`` only ever names a complete one.
 
     A full disk or an unplugged drive can stop a copy part way. Under the real
     name, that half file would look like a good one. ``force`` makes sure the
-    copy is on the drive before returning, for a move that deletes the
-    original next.
+    copy, and its name, are on the drive before returning, for a move that
+    deletes the original next: True with a full flush, ``PLAIN_FLUSH`` with an
+    ordinary one.
     """
+    full = force is True
     # Made here and nowhere else: one left by an earlier copy, or by another
     # running now, is not ours to write over or to remove.
     while True:
@@ -1173,8 +1217,10 @@ def _copy_whole(src: Path, target: Path, force: bool = False) -> None:
     before = _version(src)
     try:
         shutil.copyfile(src, partial)
-        if force:
+        if full:
             force_to_disk(partial)
+        elif force:
+            force_to_disk(partial, full=False)
         # Saved again meanwhile, the copy is an older version or a mix of two,
         # and a move would go on to delete the only good one.
         if _version(src) != before:
@@ -1183,6 +1229,8 @@ def _copy_whole(src: Path, target: Path, force: bool = False) -> None:
         if os.path.lexists(target):
             raise FileExistsError(f"{target.name} appeared in that folder during the copy")
         os.rename(partial, target)
+        if force:
+            force_folder_to_disk(target.parent, full=full)
     except BaseException:
         # Also when Digr is being stopped. A clean-up that fails must not hide
         # the reason the copy stopped, so its own error is dropped.
