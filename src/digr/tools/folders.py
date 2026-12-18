@@ -43,6 +43,7 @@ from ._shared import (
     _copy_whole,
     _name_key,
     check_destination,
+    drive_missing,
     file_state,
     get_libraries,
     installed_program,
@@ -1257,6 +1258,15 @@ def undo_folder(entry: dict, change: int, listing: str, when: str, confirm: bool
     old, current = Path(pair["from"]), Path(pair["to"])
     kind = entry["kind"]
     head = listing + f"\nPREVIEW -- Undo change {change}, from {when}:\n\n"
+
+    # Not gone: unplugged. Called gone, the change would be removed with a yes,
+    # and the folder could never be put back once the drive is plugged in again.
+    unplugged = next((p for p in (current, old) if drive_missing(p)), None)
+    if unplugged is not None:
+        return head + (
+            f"Can't be undone now: the drive {unplugged} is on isn't connected. Plug it in "
+            "and ask again. Nothing was moved; the change stays in the history."
+        )
 
     if not os.path.isdir(current) or os.path.islink(current):
         # Gone for good: removed with a yes, so it never blocks older changes.

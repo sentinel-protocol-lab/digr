@@ -26,7 +26,7 @@ from ._rename_log import (
     finish_change,
     read_history,
 )
-from ._shared import Place, _name_key, copy_or_move, file_state, why_not_approved
+from ._shared import Place, _name_key, copy_or_move, drive_missing, file_state, why_not_approved
 from .folders import move_folder, undo_folder
 from .organize import _CHANGED, _approval_lines, _turned_down
 
@@ -159,9 +159,14 @@ async def undo_change(
     restorable: list[tuple[Path, Path, dict]] = []
     taken: list[tuple[str, dict]] = []
     gone: list[str] = []
+    # Not gone: kept, so they can be put back once the drive is plugged in again.
+    unplugged: list[tuple[str, dict]] = []
     for pair in pairs:
         old, new = Path(pair["from"]), Path(pair["to"])
-        if not os.path.lexists(new):
+        if drive_missing(new) or drive_missing(old):
+            where = new if drive_missing(new) else old
+            unplugged.append((f"{new.name} -- the drive {where} is on isn't connected", pair))
+        elif not os.path.lexists(new):
             gone.append(f"{new} -- no longer there; moved, renamed or deleted since")
         elif os.path.lexists(old):
             taken.append((f"{new.name} -- cannot restore, {old.name} already exists", pair))
@@ -187,6 +192,13 @@ async def undo_change(
             result += f"{len(taken)} file(s) CANNOT be restored now and will be skipped:\n"
             result += "".join(f"  - {note}\n" for note, _ in taken)
             result += "  They stay in the history, so a later undo can try them again.\n\n"
+        if unplugged:
+            result += (
+                f"{len(unplugged)} file(s) are on a drive that isn't connected; kept in the "
+                "history:\n"
+            )
+            result += "".join(f"  - {note}\n" for note, _ in unplugged)
+            result += "  Plug the drive in and ask again to put them back.\n\n"
         if gone:
             result += (
                 f"{len(gone)} file(s) can't be restored and will be removed from the history:\n"
@@ -211,7 +223,7 @@ async def undo_change(
     errors: list[str] = []
     # Anything not put back stays so a later undo can retry it; files that are
     # gone are dropped, so they never block the changes before them.
-    unreversed = [pair for _, pair in taken]
+    unreversed = [pair for _, pair in taken] + [pair for _, pair in unplugged]
     for old, new, pair in restorable:
         try:
             # Asked again for each file: on macOS and Linux a rename replaces
@@ -234,6 +246,9 @@ async def undo_change(
     result = f"Restored {restored}/{len(pairs)} file(s) from the change made at {when}\n"
     if taken:
         result += f"\n{len(taken)} skipped:\n" + "".join(f"  - {note}\n" for note, _ in taken)
+    if unplugged:
+        result += f"\nOn a drive that isn't connected, so kept in the history ({len(unplugged)}):\n"
+        result += "".join(f"  - {note}\n" for note, _ in unplugged)
     if gone:
         result += f"\nRemoved from the history ({len(gone)}):\n"
         result += "".join(f"  - {note}\n" for note in gone)

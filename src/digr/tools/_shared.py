@@ -3,6 +3,7 @@
 import errno
 import heapq
 import json
+import ntpath
 import os
 import secrets
 import shutil
@@ -1047,6 +1048,31 @@ def same_drive(first: Path, second: Path) -> bool:
 
     one, two = drive(first), drive(second)
     return one is not None and one == two
+
+
+def drive_missing(path: Path) -> bool:
+    """True when the drive ``path`` was on isn't connected now.
+
+    Only drives that come and go are judged: on a Mac those under /Volumes, on
+    Windows any drive letter or network share, on Linux those under /media,
+    /run/media and /mnt. A path anywhere else is on a drive that is always there.
+    """
+    text = str(path)
+    if ON_WINDOWS:
+        drive, _ = ntpath.splitdrive(text)
+        return bool(drive) and not os.path.isdir(drive + "\\")
+    parts = Path(text).parts
+    if ON_MAC:
+        root = parts[:3] if parts[:2] == ("/", "Volumes") and len(parts) >= 3 else ()
+    elif parts[:2] == ("/", "media") and len(parts) >= 4:
+        root = parts[:4]
+    elif parts[:3] == ("/", "run", "media") and len(parts) >= 5:
+        root = parts[:5]
+    elif parts[:2] == ("/", "mnt") and len(parts) >= 3:
+        root = parts[:3]
+    else:
+        root = ()
+    return bool(root) and not os.path.isdir(Path(*root))
 
 
 def copy_or_move(
