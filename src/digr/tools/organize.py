@@ -20,11 +20,9 @@ from ._query import (
 )
 from ._rename_log import (
     FILE_RENAME,
-    MAX_BATCHES,
     HistoryError,
     begin_change,
     finish_change,
-    read_history,
 )
 from ._shared import (
     Place,
@@ -266,12 +264,14 @@ def _notes(outcome: _Outcome, dest_path: Path, preview: bool = False) -> str:
     )
 
 
-def _approval_lines(action: str, changes: list[tuple[Path, Path]]) -> str:
+def _approval_lines(action: str, changes: list[tuple[Path, Path]], doing: str = "") -> str:
     """What the user needs to know before a yes, and the code that carries it."""
-    doing = "Moving" if action == "move" else "Renaming"
-    libraries = Counter(identify_library(old) for old, _ in changes)
-    text = f"\n{doing} {len(changes)} file(s) from: "
-    text += ", ".join(f"{name} ({count})" for name, count in libraries.most_common())
+    doing = doing or ("Moving" if action == "move" else "Renaming")
+    text = ""
+    if changes:
+        libraries = Counter(identify_library(old) for old, _ in changes)
+        text = f"\n{doing} {len(changes)} file(s) from: "
+        text += ", ".join(f"{name} ({count})" for name, count in libraries.most_common())
     programs = Counter(filter(None, (installed_program(old) for old, _ in changes)))
     if programs:
         text += (
@@ -856,121 +856,14 @@ async def rename_with_metadata(
     if renamed and not saved:
         result += (
             "\nWARNING: The undo history was saved before renaming, but could not be "
-            "updated afterwards with what happened. undo_rename() still checks each file "
+            "updated afterwards with what happened. undo_change() still checks each file "
             "on the disk before putting it back.\n"
         )
     elif renamed:
-        result += "\nTo reverse this, call undo_rename().\n"
+        result += "\nTo reverse this, call undo_change().\n"
     else:
-        # undo_rename would offer the batch before this one.
+        # undo_change would offer the change before this one.
         result += "\nNothing was renamed, so there is nothing new to undo.\n"
-    return result
-
-
-async def undo_rename(confirm: bool = False, preview_code: str = "") -> str:
-    """Reverse the most recent rename_with_metadata batch, restoring old filenames.
-
-    First call returns a PREVIEW of what would be restored. Show it to the user. Once
-    they say yes, call again with confirm=true and the preview_code it printed. Without
-    that code, or if anything changed since, nothing is renamed and a new preview comes back.
-    """
-    try:
-        history = read_history()
-    except HistoryError as e:
-        return f"ERROR: Nothing can be undone, because {e}."
-    batch = history[-1] if history else None
-    if batch is None:
-        return (
-            "ERROR: No renames to undo.\n"
-            "Digr has no record of a rename in this config. Only renames made "
-            "by rename_with_metadata are logged, and only the most recent "
-            f"{MAX_BATCHES} batches are kept."
-        )
-
-    when = batch.get("timestamp", "an earlier run")
-    entries = batch["renames"]
-
-    # A rename is reversible only if the file is still where Digr left it and
-    # the name it came from is still free. Both are checked BEFORE anything
-    # moves, so the preview tells the truth about what confirm would do.
-    restorable: list[tuple[Path, Path, dict]] = []
-    blocked: list[str] = []
-    blocked_entries: list[dict] = []
-    for entry in entries:
-        old, new = Path(entry["from"]), Path(entry["to"])
-        if not new.exists():
-            blocked.append(f"{new.name} — no longer there; moved or renamed again since")
-            blocked_entries.append(entry)
-        # lexists: a broken shortcut on the old name would be replaced.
-        elif os.path.lexists(old):
-            blocked.append(f"{new.name} — cannot restore, {old.name} already exists")
-            blocked_entries.append(entry)
-        else:
-            restorable.append((old, new, entry))
-
-    changes = [(new, old) for old, new, _ in restorable]
-    states = {new: file_state(new) for new, _ in changes}
-    stop = ""
-    if confirm and changes:
-        stop = _turned_down(why_not_approved(preview_code, "restore", changes), "renamed")
-
-    if not confirm or stop:
-        result = stop + f"PREVIEW -- Undo the rename batch from {when}:\n\n"
-        for old, new, _ in restorable:
-            result += f"  {new.name}\n  -> {old.name}\n\n"
-        if blocked:
-            result += f"{len(blocked)} file(s) CANNOT be restored and will be skipped:\n"
-            for note in blocked:
-                result += f"  - {note}\n"
-            result += "\n"
-        if not restorable:
-            return result + "Nothing can be restored from this batch."
-        return (
-            result
-            + _approval_lines("restore", changes).lstrip("\n")
-            + f"these {len(restorable)} file(s)."
-        )
-
-    restored = 0
-    errors = []
-    # Anything not put back stays in the log so a later undo can retry it.
-    # Dropping the whole batch would strand exactly the files that failed.
-    unreversed = list(blocked_entries)
-    for old, new, entry in restorable:
-        try:
-            # Asked again for each file: on macOS and Linux a rename replaces
-            # whatever has taken the old name since the check above.
-            if os.path.lexists(old):
-                raise FileExistsError(f"cannot restore, {old.name} already exists")
-            if file_state(new) != states[new]:
-                raise ValueError(_CHANGED)
-            new.rename(old)
-            restored += 1
-        except Exception as e:
-            errors.append(f"{new.name}: {e}")
-            unreversed.append(entry)
-
-    saved = finish_change(batch["id"], unreversed)
-
-    result = f"Restored {restored}/{len(entries)} file(s) from the batch renamed at {when}\n"
-    if blocked:
-        result += f"\n{len(blocked)} skipped:\n"
-        for note in blocked:
-            result += f"  - {note}\n"
-    if errors:
-        result += f"\n{len(errors)} error(s):\n"
-        for err in errors:
-            result += f"  - {err}\n"
-    if not saved:
-        result += (
-            "\nWARNING: The undo history could not be updated, so it still lists the "
-            "files put back. A later undo checks each file on the disk and skips them.\n"
-        )
-    elif unreversed:
-        result += (
-            "\nThe entries that could not be restored are kept in the history, "
-            "so undo_rename() can retry them once the obstruction is cleared.\n"
-        )
     return result
 
 

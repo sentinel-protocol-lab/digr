@@ -19,7 +19,8 @@ import pytest
 
 from digr.tools import _audio_analysis
 from digr.tools._query import SOURCE_DETECTED
-from digr.tools.organize import _listing_key, rename_with_metadata, undo_rename
+from digr.tools.organize import _listing_key, rename_with_metadata
+from digr.tools.undo import undo_change
 from tests.conftest import preview_first
 
 
@@ -251,7 +252,7 @@ async def test_undo_works_from_another_folder_after_a_relative_path(tmp_path, mo
     monkeypatch.chdir(here)
     await preview_first(rename_with_metadata, "kick.wav", prefix="p")
     monkeypatch.chdir(elsewhere)
-    await preview_first(undo_rename)
+    await preview_first(undo_change)
 
     assert (here / "kick.wav").read_bytes() == b"KICK"
 

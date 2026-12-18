@@ -19,9 +19,9 @@ from digr.tools.organize import (
     copy_samples,
     rename_with_metadata,
     sort_samples,
-    undo_rename,
 )
 from digr.tools.search import search_samples
+from digr.tools.undo import undo_change
 from tests.conftest import preview_code, preview_first, search_code
 
 
@@ -374,14 +374,14 @@ async def test_undo_checks_each_file_again_and_can_be_retried(
 
     with monkeypatch.context() as patched:
         _after_each_rename(patched, lambda: (folder / changed).write_text("ARRIVED"))
-        reply = await preview_first(undo_rename)
+        reply = await preview_first(undo_change)
 
     assert "Restored 1/2" in reply
     assert f"new_b.wav: {reason}" in reply
     assert _snapshot(folder) == expected
 
     (folder / "b.wav").unlink(missing_ok=True)
-    assert "Restored 1/1" in await preview_first(undo_rename)
+    assert "Restored 1/1" in await preview_first(undo_change)
     assert (folder / "b.wav").exists()
 
 
@@ -466,7 +466,7 @@ async def test_a_rename_that_cannot_be_undone_says_so(pair, monkeypatch):
 async def test_a_rename_that_can_be_undone_points_to_undo(pair):
     reply = await preview_first(rename_with_metadata, str(pair[0]), prefix="new")
 
-    assert "To reverse this, call undo_rename()." in reply
+    assert "To reverse this, call undo_change()." in reply
     assert "cannot reverse" not in reply
 
 
@@ -558,7 +558,7 @@ async def test_an_undo_that_fails_can_be_retried(pair, monkeypatch):
 
     with monkeypatch.context() as patched:
         patched.setattr(Path, "rename", refuse)
-        assert "Restored 0/2" in await preview_first(undo_rename)
+        assert "Restored 0/2" in await preview_first(undo_change)
 
-    assert "Restored 2/2" in await preview_first(undo_rename)
+    assert "Restored 2/2" in await preview_first(undo_change)
     assert _snapshot(pair[0].parent) == {"a.wav": "A", "b.wav": "B"}

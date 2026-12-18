@@ -23,9 +23,9 @@ from .tools.organize import (
     copy_samples,
     rename_with_metadata,
     sort_samples,
-    undo_rename,
 )
 from .tools.search import search_samples, search_samples_by_bpm
+from .tools.undo import undo_change
 
 # How long the warm-up task waits before it starts the heavy import, so the
 # transport gets a clear head start on answering the client's `initialize`
@@ -98,9 +98,9 @@ def create_server(config: Config | None = None) -> MCPServer:
             "path, and a file's full path is the folder line above it plus its name\n"
             "- Use analyze_sample for BPM/key detection on a specific file path\n"
             "- All organize tools (collect_samples, copy_samples, sort_samples, "
-            "rename_with_metadata, undo_rename) use two-phase confirm: first call previews, "
+            "rename_with_metadata, undo_change) use two-phase confirm: first call previews, "
             "second call with confirm=true executes\n"
-            "- Moving, renaming and undoing a rename change the user's own files. Show the user the preview, "
+            "- Moving, renaming and undoing change the user's own files. Show the user the preview, "
             "ask for their go-ahead, and only then call again with confirm=true and the "
             "preview_code it printed. Prefer copying unless the user asked to move\n"
             "- Use read_midi with track_index=-1 to list MIDI tracks before reading notes\n\n"
@@ -122,7 +122,7 @@ def create_server(config: Config | None = None) -> MCPServer:
     mcp.tool()(count_samples_in_folder)
     mcp.tool()(list_all_samples_in_folder)
 
-    mcp.tool()(undo_rename)
+    mcp.tool()(undo_change)
 
     # --- Analyze tools ---
     mcp.tool()(analyze_sample)

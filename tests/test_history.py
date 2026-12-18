@@ -20,7 +20,8 @@ from digr.tools._rename_log import (
     history_path,
     read_batches,
 )
-from digr.tools.organize import rename_with_metadata, undo_rename
+from digr.tools.organize import rename_with_metadata
+from digr.tools.undo import undo_change
 from tests.conftest import preview_first
 
 
@@ -54,7 +55,7 @@ async def test_a_line_written_by_an_older_digr_still_undoes(tmp_path):
     history_path().parent.mkdir(parents=True, exist_ok=True)
     history_path().write_text(json.dumps(old) + "\n")
 
-    reply = await preview_first(undo_rename)
+    reply = await preview_first(undo_change)
 
     assert "Restored 1/1" in reply
     assert (tmp_path / "kick.wav").read_text() == "KICK"
@@ -72,9 +73,9 @@ async def test_a_kind_this_digr_does_not_know_is_never_undone(tmp_path):
     history_path().parent.mkdir(parents=True, exist_ok=True)
     history_path().write_text(json.dumps(future) + "\n")
 
-    reply = await preview_first(undo_rename)
+    reply = await preview_first(undo_change)
 
-    assert "No renames to undo" in reply
+    assert "No renames or moves to undo" in reply
     assert (tmp_path / "new.wav").exists()
 
 
