@@ -26,7 +26,15 @@ from ._rename_log import (
     finish_change,
     read_history,
 )
-from ._shared import Place, _name_key, copy_or_move, drive_missing, file_state, why_not_approved
+from ._shared import (
+    Place,
+    _name_key,
+    copy_or_move,
+    drive_missing,
+    file_state,
+    renamed_drive_hint,
+    why_not_approved,
+)
 from .folders import move_folder, undo_folder
 from .organize import _CHANGED, _approval_lines, _turned_down
 
@@ -161,11 +169,13 @@ async def undo_change(
     gone: list[str] = []
     # Not gone: kept, so they can be put back once the drive is plugged in again.
     unplugged: list[tuple[str, dict]] = []
+    drive_hint = ""
     for pair in pairs:
         old, new = Path(pair["from"]), Path(pair["to"])
         if drive_missing(new) or drive_missing(old):
             where = new if drive_missing(new) else old
             unplugged.append((f"{new.name} -- the drive {where} is on isn't connected", pair))
+            drive_hint = drive_hint or renamed_drive_hint(where)
         elif not os.path.lexists(new):
             gone.append(f"{new} -- no longer there; moved, renamed or deleted since")
         elif os.path.lexists(old):
@@ -198,7 +208,8 @@ async def undo_change(
                 "history:\n"
             )
             result += "".join(f"  - {note}\n" for note, _ in unplugged)
-            result += "  Plug the drive in and ask again to put them back.\n\n"
+            result += "  Plug the drive in and ask again to put them back. "
+            result += drive_hint + "\n\n"
         if gone:
             result += (
                 f"{len(gone)} file(s) can't be restored and will be removed from the history:\n"

@@ -28,6 +28,7 @@ or rename without its undo record is exactly the permanent kind.
 Stdlib only, so it never needs the audio extra.
 """
 
+import errno
 import hashlib
 import json
 import os
@@ -70,6 +71,11 @@ class HistoryError(Exception):
     """The history could not be read or written, so nothing may change."""
 
 
+class UnconfirmedSave(OSError):
+    """A new file was swapped in, but the drive didn't confirm the swap: a
+    crash could still bring back the old one. Counted as not saved."""
+
+
 def history_path() -> Path:
     """Where the history lives. Resolved per call, never cached, because
     ``DIGR_CONFIG_DIR`` is read at call time and the test suite repoints it."""
@@ -85,18 +91,31 @@ LOCK_FILENAME = "rename_history.lock"
 LOCK_SECONDS = 5.0
 
 
-def _try_lock(fd: int) -> bool:
-    """Take the lock if it is free. Returns False when another holds it."""
+# What the system says when another holds the lock: flock says "would
+# block"; Windows says "denied", or "deadlock" once its own retries run out.
+_BUSY = {errno.EWOULDBLOCK, errno.EAGAIN}
+_WINDOWS_BUSY = {errno.EACCES, getattr(errno, "EDEADLOCK", errno.EDEADLK)}
+# What it says when the settings folder can't be locked at all (some network homes).
+_CANNOT_LOCK = {errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
+
+
+def _try_lock(fd: int) -> str:
+    """Take the lock if it is free. Returns "taken", "busy" when another
+    holds it, or "unsupported" when this folder can't be locked at all.
+    Raises ``HistoryError`` with the real error for anything else."""
     try:
         if fcntl is not None:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         elif msvcrt is not None:
             os.lseek(fd, 0, os.SEEK_SET)
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
-    except OSError:
-        # Held by someone else: flock says "would block", Windows says "denied".
-        return False
-    return True
+    except OSError as e:
+        if e.errno in _BUSY or (fcntl is None and e.errno in _WINDOWS_BUSY):
+            return "busy"
+        if e.errno in _CANNOT_LOCK:
+            return "unsupported"
+        raise HistoryError(f"the undo history's lock could not be taken ({e})") from e
+    return "taken"
 
 
 def _unlock(fd: int) -> None:
@@ -123,10 +142,16 @@ def _one_writer():
         raise HistoryError(f"the undo history's lock at {path} could not be opened ({e})") from e
     try:
         deadline = time.monotonic() + LOCK_SECONDS
-        while not _try_lock(fd):
+        while (got := _try_lock(fd)) == "busy":
             if time.monotonic() >= deadline:
                 raise HistoryError("the undo history is busy (another Digr is writing it)")
             time.sleep(0.05)
+        if got == "unsupported":
+            # Where the settings folder can't be locked at all, Digr goes on
+            # without the lock, as it did before there was one: two Digrs
+            # writing at the same moment can lose a history entry, never a file.
+            yield
+            return
         try:
             yield
         finally:
@@ -226,7 +251,11 @@ def _write_batches(items: list) -> None:
 
 
 def _replace_file(path: Path, content: str) -> None:
-    """Write ``content`` as a whole new file, then swap it in for ``path``."""
+    """Write ``content`` as a whole new file, then swap it in for ``path``.
+
+    Raises ``UnconfirmedSave`` when the swap happened but the drive didn't
+    confirm it; the caller decides whether to put the old content back.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
     try:
@@ -235,15 +264,18 @@ def _replace_file(path: Path, content: str) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(temp, path)
-        # The swap is a rename: until the folder is written, a crash can bring
-        # back the old file, without the change about to be made.
-        _shared.force_folder_to_disk(path.parent)
     except BaseException:
         try:
             os.unlink(temp)
         except OSError:
             pass
         raise
+    try:
+        # The swap is a rename: until the folder is written, a crash can bring
+        # back the old file, without the change about to be made.
+        _shared.force_folder_to_disk(path.parent)
+    except OSError as e:
+        raise UnconfirmedSave(e.errno, f"the drive did not confirm it was saved: {e.strerror or e}") from e
 
 
 def _pairs(pairs) -> list[dict]:
@@ -280,6 +312,16 @@ def _begin(kind: str, pairs, details: dict) -> str:
     }
     try:
         _write_batches(items + [entry])
+    except UnconfirmedSave as e:
+        # Not saved: the old history goes back, and nothing is changed.
+        try:
+            _write_batches(items)
+        except OSError:
+            raise HistoryError(
+                f"the undo history at {history_path()} could not be saved ({e}), and it may "
+                "now list this change, which was not made"
+            ) from e
+        raise HistoryError(f"the undo history at {history_path()} could not be saved ({e})") from e
     except OSError as e:
         raise HistoryError(
             f"the undo history at {history_path()} could not be saved ({e})"
@@ -313,6 +355,7 @@ def _finish(change_id: str, done, details: dict) -> bool:
     else:
         # Already gone: pushed out by newer changes, or removed by an undo.
         return True
+    before = list(items)
     remaining = _pairs(done)
     if remaining:
         items[i] = {**items[i], **details, "renames": remaining}
@@ -320,6 +363,13 @@ def _finish(change_id: str, done, details: dict) -> bool:
         del items[i]
     try:
         _write_batches(items)
+    except UnconfirmedSave:
+        # Not saved: the old history goes back, and the caller says it still lists it.
+        try:
+            _write_batches(before)
+        except OSError:
+            pass
+        return False
     except OSError:
         return False
     return True

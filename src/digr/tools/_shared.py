@@ -1058,17 +1058,14 @@ def same_drive(first: Path, second: Path) -> bool:
     return one is not None and one == two
 
 
-def drive_missing(path: Path) -> bool:
-    """True when the drive ``path`` was on isn't connected now.
-
-    Only drives that come and go are judged: on a Mac those under /Volumes, on
-    Windows any drive letter or network share, on Linux those under /media,
-    /run/media and /mnt. A path anywhere else is on a drive that is always there.
-    """
+def _drive_root(path: Path) -> str:
+    """The top of the drive ``path`` is on, when it is one that comes and
+    goes: on a Mac under /Volumes, on Windows any drive letter or network
+    share, on Linux under /media, /run/media and /mnt. "" anywhere else."""
     text = str(path)
     if ON_WINDOWS:
         drive, _ = ntpath.splitdrive(text)
-        return bool(drive) and not os.path.isdir(drive + "\\")
+        return drive + "\\" if drive else ""
     parts = Path(text).parts
     if ON_MAC:
         root = parts[:3] if parts[:2] == ("/", "Volumes") and len(parts) >= 3 else ()
@@ -1080,7 +1077,28 @@ def drive_missing(path: Path) -> bool:
         root = parts[:3]
     else:
         root = ()
-    return bool(root) and not os.path.isdir(Path(*root))
+    return str(Path(*root)) if root else ""
+
+
+def drive_missing(path: Path) -> bool:
+    """True when the drive ``path`` was on isn't connected now. A path not on
+    a drive that comes and goes is on one that is always there."""
+    root = _drive_root(path)
+    if not root:
+        return False
+    if ON_WINDOWS:
+        return not os.path.isdir(root)
+    # A folder at the drive's place is not the drive: Linux keeps mount folders
+    # made by hand or by fstab, and a Mac can leave an empty /Volumes/X after
+    # a forced eject. /Volumes/Macintosh HD is a shortcut to /, and connected.
+    return not (os.path.isdir(root) and (os.path.ismount(root) or os.path.islink(root)))
+
+
+def renamed_drive_hint(path: Path) -> str:
+    """What to do when a drive came back under another name."""
+    root = _drive_root(path)
+    example = f' (such as "{Path(root).name} 1")' if root and not ON_WINDOWS else ""
+    return f"If it now shows under another name{example}, eject it and plug it in again."
 
 
 # Asking for a rename that never replaces: macOS's renamex_np and Linux's

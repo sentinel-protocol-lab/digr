@@ -29,6 +29,7 @@ def _platform(monkeypatch, name, present=()):
     monkeypatch.setattr(_shared, "ON_MAC", name == "mac")
     monkeypatch.setattr(_shared, "ON_WINDOWS", name == "windows")
     monkeypatch.setattr(os.path, "isdir", lambda path: str(path) in present)
+    monkeypatch.setattr(os.path, "ismount", lambda path: str(path) in present)
 
 
 # ---------------------------------------------------------------------------

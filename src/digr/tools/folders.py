@@ -901,13 +901,16 @@ def _left_to_remove(job: FolderJob) -> int:
     return sum(1 for item in job.items if item[1] in ("file", "shortcut") and item[0] in job.done)
 
 
-def _finish_hint(job: FolderJob) -> str:
-    """Why a name is taken when the taker is this very move, part way."""
+def _finish_hint(job: FolderJob, undoing: bool = False) -> str:
+    """Why a name is taken when the taker is this very move, part way.
+    ``undoing``: asked by an undo of the move itself, which can go once the
+    move has finished."""
     what, tool = ("undo", "undo_change") if job.undo_of else ("move", "move_folder")
+    then = ", then undo_change() can move it back" if undoing and not job.undo_of else ""
     return (
         f"NOT DONE: This {what} already has its real name at {job.target}; "
         f"{_left_to_remove(job):,} original(s) are still to be removed from {job.src}. "
-        f'Nothing else was moved.\nTo finish, call {tool}(job_code="{job.code}", confirm=true).'
+        f'Nothing else was moved.\nTo finish, call {tool}(job_code="{job.code}", confirm=true){then}.'
     )
 
 
@@ -978,12 +981,21 @@ def _free_space(path: Path) -> int | None:
             path = path.parent
 
 
-def _other_drive_lines(src: Path, target: Path, contents: Contents) -> tuple[str, str]:
-    """What a preview says about going to another drive, and why it can't, or ""."""
+def _other_drive_lines(src: Path, target: Path, contents: Contents, undo: bool = False) -> tuple[str, str]:
+    """What a preview says about going to another drive, and why it can't, or "".
+
+    ``undo``: the preview of an undo, which has no new_name to ask for.
+    """
     hidden = _hidden(target)
     items = _items(src, contents.entries)
     reuse: dict[str, tuple] = {}
     text = "\nAnother drive: "
+    if len(os.fsencode(hidden.name)) > NAME_BYTES and undo:
+        return text + "\n", (
+            f"\nNOT DONE: Digr can't move it back across drives: its hidden folder for the "
+            f"name {target.name} would pass {NAME_BYTES} bytes. Move it back by hand in Finder; "
+            "the change stays in the history."
+        )
     if len(os.fsencode(hidden.name)) > NAME_BYTES:
         return text + "\n", (
             f"\nNOT DONE: the name {target.name} is too long to copy to another drive in steps "
@@ -1695,7 +1707,8 @@ async def undo_folder(entry: dict, change: int, listing: str, when: str, confirm
     if unplugged is not None:
         return head + (
             f"Can't be undone now: the drive {unplugged} is on isn't connected. Plug it in "
-            "and ask again. Nothing was moved; the change stays in the history."
+            f"and ask again. {_shared.renamed_drive_hint(unplugged)} Nothing was moved; the "
+            "change stays in the history."
         )
 
     if not os.path.isdir(current) or os.path.islink(current):
@@ -1720,9 +1733,12 @@ async def undo_folder(entry: dict, change: int, listing: str, when: str, confirm
 
     taken = name_taken(current, old)
     if taken:
-        pending = _removing(lambda job: job.undo_of == entry["id"])
+        # This undo part way, or the move itself still removing its originals.
+        pending = _removing(
+            lambda job: job.undo_of == entry["id"] or (not job.undo_of and job.change_id == entry["id"])
+        )
         if pending:
-            return head + _finish_hint(pending)
+            return head + _finish_hint(pending, undoing=True)
     why = refusal(current, old) or (f"the name {old.name} is taken there ({taken})" if taken else "")
     if why:
         return head + (
@@ -1744,7 +1760,7 @@ async def undo_folder(entry: dict, change: int, listing: str, when: str, confirm
     same = same_drive(current.parent, old.parent)
     other_drive = ""
     if not same:
-        other_drive, blocked = _other_drive_lines(current, old, contents)
+        other_drive, blocked = _other_drive_lines(current, old, contents, undo=True)
         if blocked:
             return head + other_drive.lstrip("\n") + blocked
 
