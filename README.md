@@ -85,15 +85,17 @@ edit. Remove one the same way: "remove the Packs library."
 | `collect_search_results` | Copy/move by result number from the last search or folder listing |
 | `add_library` | Add a sample library path at runtime |
 | `remove_library` | Remove a sample library by name |
-| `undo_rename` | Reverse the most recent `rename_with_metadata` batch |
+| `undo_change` | Undo a recent move or rename, picked from a list of recent changes |
+| `move_folder` | Move or rename a whole folder, to another drive in steps |
 | `analyze_sample` | Detect BPM and musical key (requires `[audio]`) |
 | `search_samples_by_bpm` | Search and auto-detect BPM for each result |
 | `read_midi` | Read MIDI file notes in bar\|beat format |
 | `rename_with_metadata` | Rename with BPM/key appended (requires `[audio]`) |
 | `sort_samples` | Sort into categorized subfolders |
 
-Every rename `rename_with_metadata` makes is logged, and `undo_rename` can
-reverse the most recent batch, so a rename gone wrong is never stranded.
+Every move and rename Digr makes is logged, and `undo_change` can put back any
+of the recent ones, picked from a list. One waits until any newer change to the
+same files is undone first. Copies are not logged.
 
 Search results and folder listings are grouped by folder: each folder is
 printed once with its full path, and a file's full path is the folder line

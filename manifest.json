@@ -66,12 +66,16 @@
       "description": "Rename samples by appending detected BPM and/or key"
     },
     {
-      "name": "undo_rename",
-      "description": "Reverse the most recent rename_with_metadata batch"
+      "name": "undo_change",
+      "description": "Undo a recent move or rename, picked from a list of recent changes"
     },
     {
       "name": "sort_samples",
       "description": "Sort samples into categorized subfolders"
+    },
+    {
+      "name": "move_folder",
+      "description": "Move or rename a whole folder, to another drive in steps"
     },
     {
       "name": "add_library",

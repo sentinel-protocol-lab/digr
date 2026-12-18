@@ -12,16 +12,16 @@ from pathlib import Path
 
 import pytest
 
-from digr.tools import _rename_log, organize
+from digr.tools import _rename_log, _shared, organize
 from digr.tools._shared import copy_or_move, set_libraries
 from digr.tools.organize import (
     collect_search_results,
     copy_samples,
     rename_with_metadata,
     sort_samples,
-    undo_rename,
 )
 from digr.tools.search import search_samples
+from digr.tools.undo import undo_change
 from tests.conftest import preview_code, preview_first, search_code
 
 
@@ -124,6 +124,7 @@ def two_drives(monkeypatch, library, tmp_path):
         return real(old, new, **options)
 
     monkeypatch.setattr(os, "rename", rename)
+    monkeypatch.setattr("digr.tools._shared._no_replace_call", False)  # so the stand-in above is used
 
 
 @pytest.fixture
@@ -170,18 +171,21 @@ def test_a_half_made_copy_never_has_the_real_name(library, tmp_path, monkeypatch
     monkeypatch.setattr(shutil, "copyfile", watch)
     copy_or_move(library / "snare.wav", tmp_path / "dest")
 
-    assert seen == ["snare.wav.digr-unfinished"]
+    (name,) = seen
+    assert name.startswith(".digr-") and len(name) == 12
 
 
-def test_an_unfinished_copy_from_before_is_not_touched(library, tmp_path):
+def test_an_unfinished_copy_from_before_is_not_touched(library, tmp_path, monkeypatch):
     """It could be another copy that is still running."""
-    _write(tmp_path / "dest" / "snare.wav.digr-unfinished", "EARLIER")
+    _write(tmp_path / "dest" / ".digr-before", "EARLIER")
+    names = iter([".digr-before", ".digr-mine00"])
+    monkeypatch.setattr(_shared, "_temp_name", lambda: next(names))
 
     copy_or_move(library / "snare.wav", tmp_path / "dest")
 
     assert _snapshot(tmp_path / "dest") == {
         "snare.wav": "SNARE",
-        "snare.wav.digr-unfinished": "EARLIER",
+        ".digr-before": "EARLIER",
     }
 
 
@@ -374,14 +378,14 @@ async def test_undo_checks_each_file_again_and_can_be_retried(
 
     with monkeypatch.context() as patched:
         _after_each_rename(patched, lambda: (folder / changed).write_text("ARRIVED"))
-        reply = await preview_first(undo_rename)
+        reply = await preview_first(undo_change)
 
     assert "Restored 1/2" in reply
     assert f"new_b.wav: {reason}" in reply
     assert _snapshot(folder) == expected
 
     (folder / "b.wav").unlink(missing_ok=True)
-    assert "Restored 1/1" in await preview_first(undo_rename)
+    assert "Restored 1/1" in await preview_first(undo_change)
     assert (folder / "b.wav").exists()
 
 
@@ -390,7 +394,7 @@ async def test_undo_checks_each_file_again_and_can_be_retried(
     "second, said",
     [
         ("ONE", "kick.wav: left where it was. The preview expected kick.wav in that folder"),
-        ("TWO", "Saved under the new name the preview showed (1):\n  - kick.wav -> kick_1.wav"),
+        ("TWO", "Saved under the new name the preview showed (1):\n  - kick.wav -> kick (B).wav"),
     ],
 )
 async def test_the_reply_is_true_when_an_earlier_file_never_arrived(
@@ -455,16 +459,18 @@ async def test_a_rename_that_cannot_be_undone_says_so(pair, monkeypatch):
     monkeypatch.setattr(_rename_log, "_write_batches", refuse)
     reply = await preview_first(rename_with_metadata, str(pair[1]), prefix="two")
 
-    assert "Renamed 1/1" in reply
-    assert "undo_rename cannot reverse this" in reply
+    assert reply.startswith("NOT DONE: nothing was renamed")
+    assert "the undo history" in reply and "could not be saved (read-only)" in reply
     assert "To reverse this" not in reply
+    assert pair[1].read_text() == "B"
+    assert not pair[1].with_name("two_b.wav").exists()
 
 
 @pytest.mark.asyncio
 async def test_a_rename_that_can_be_undone_points_to_undo(pair):
     reply = await preview_first(rename_with_metadata, str(pair[0]), prefix="new")
 
-    assert "To reverse this, call undo_rename()." in reply
+    assert "To reverse this, call undo_change()." in reply
     assert "cannot reverse" not in reply
 
 
@@ -556,7 +562,7 @@ async def test_an_undo_that_fails_can_be_retried(pair, monkeypatch):
 
     with monkeypatch.context() as patched:
         patched.setattr(Path, "rename", refuse)
-        assert "Restored 0/2" in await preview_first(undo_rename)
+        assert "Restored 0/2" in await preview_first(undo_change)
 
-    assert "Restored 2/2" in await preview_first(undo_rename)
+    assert "Restored 2/2" in await preview_first(undo_change)
     assert _snapshot(pair[0].parent) == {"a.wav": "A", "b.wav": "B"}

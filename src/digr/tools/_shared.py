@@ -1,10 +1,14 @@
 """Shared utilities for all tools: search engine, file helpers, state cache."""
 
+import errno
+import hashlib
 import heapq
 import json
+import ntpath
 import os
 import secrets
 import shutil
+import string
 import sys
 import threading
 import time
@@ -12,6 +16,11 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
+
+try:
+    import fcntl
+except ImportError:  # Windows has no fcntl
+    fcntl = None
 
 from ._query import (
     BpmTarget,
@@ -298,11 +307,14 @@ def file_state(path: Path) -> tuple[int, int] | None:
     return (info.st_size, info.st_mtime_ns)
 
 
-def _as_shown(action: str, changes: list[tuple[Path, Path]]) -> tuple:
+def _as_shown(action: str, changes: list[tuple[Path, Path]], contents: tuple = ()) -> tuple:
     """Everything a preview promised: each file as it is now, and its new path.
 
     The real folder is kept beside the path as typed, because a shortcut can be
-    pointed somewhere else and still read the same.
+    pointed somewhere else and still read the same. ``contents`` is everything
+    inside a folder being moved, so a yes covers exactly what was shown. Only
+    its fingerprint is kept: a folder can hold tens of thousands of files, and
+    up to ``MAX_PREVIEWS`` previews wait at once.
     """
     return (
         action,
@@ -310,19 +322,29 @@ def _as_shown(action: str, changes: list[tuple[Path, Path]]) -> tuple:
             (str(old), file_state(old), str(new), os.path.realpath(new.parent))
             for old, new in changes
         ),
+        _fingerprint(contents),
     )
 
 
-def save_preview(action: str, changes: list[tuple[Path, Path]]) -> str:
+def _fingerprint(contents: tuple) -> str:
+    """A short digest that changes whenever anything in ``contents`` does."""
+    return hashlib.sha256(repr(contents).encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def save_preview(
+    action: str, changes: list[tuple[Path, Path]], contents: tuple = ()
+) -> str:
     """Remember what a preview showed and return the code that approves it."""
     code = _new_code()
-    _previews[code] = _as_shown(action, changes)
+    _previews[code] = _as_shown(action, changes, contents)
     while len(_previews) > MAX_PREVIEWS:
         del _previews[next(iter(_previews))]
     return code
 
 
-def why_not_approved(code: str, action: str, changes: list[tuple[Path, Path]]) -> str:
+def why_not_approved(
+    code: str, action: str, changes: list[tuple[Path, Path]], contents: tuple = ()
+) -> str:
     """Why these changes may not go ahead, or "" when their preview was shown.
 
     An accepted code is used up here, so one preview allows one run.
@@ -332,8 +354,11 @@ def why_not_approved(code: str, action: str, changes: list[tuple[Path, Path]]) -
         return "no preview code was given"
     if code not in _previews:
         return f"no preview is waiting with the code '{code}'"
-    if _previews[code] != _as_shown(action, changes):
+    shown = _previews[code]
+    if shown[:2] != _as_shown(action, changes)[:2]:
         return "the files, their new places or their names are not the ones in that preview"
+    if shown[2] != _fingerprint(contents):
+        return "something inside the folder was added, removed or changed since that preview"
     del _previews[code]
     return ""
 
@@ -915,10 +940,14 @@ class Place:
     ``target`` is the path to write, or None when the file stays where it is.
     ``existing`` is then the file that is already there: the file itself when
     it is in the folder already, otherwise one with the same contents.
+    ``problem`` says why a file stays when it is neither: the name asked for
+    can't be used. ``chosen`` marks a target named by the user.
     """
 
     target: Path | None
     existing: Path | None = None
+    problem: str = ""
+    chosen: bool = False
 
 
 def _name_key(path: Path) -> str:
@@ -926,14 +955,37 @@ def _name_key(path: Path) -> str:
     return unicodedata.normalize("NFC", str(path)).casefold()
 
 
+# Characters some disk can't hold in a name, replaced in a folder's name
+# before it becomes part of a file's.
+_UNSAFE_IN_NAMES = frozenset('/\\:*?"<>|')
+# The most of a folder's name that goes into a file's name.
+FOLDER_LABEL_LENGTH = 40
+
+
+def folder_label(folder: Path) -> str:
+    """A folder's name as it can go into a file's name: "909 Kit"."""
+    text = "".join(
+        "_" if c in _UNSAFE_IN_NAMES or ord(c) < 32 else c for c in folder.name
+    )
+    text = text.strip(" .")[:FOLDER_LABEL_LENGTH].rstrip(" .")
+    return text or "copy"
+
+
 def choose_place(
-    src: Path, dest_dir: Path, promised: dict[str, Path] | None = None
+    src: Path,
+    dest_dir: Path,
+    promised: dict[str, Path] | None = None,
+    wanted: str = "",
 ) -> Place:
     """Decide where ``src`` lands in ``dest_dir``, without touching the disk.
 
     The preview and the real run both ask this, so they follow the same rules.
-    A name that is taken by a different file gets a number added; a file whose
+    A name taken by a different file gets the name of the folder the file came
+    from: ``kick (909 Kit).wav``, then ``kick (909 Kit) 2.wav``. A file whose
     exact contents are already there is left alone.
+
+    ``wanted`` is a name the user gave. It is never changed: if it is taken by
+    a different file, the file stays where it is and ``problem`` says why.
 
     A preview passes ``promised``, one dict for the whole batch. It remembers
     which names earlier files will have taken by then, and is added to here.
@@ -942,26 +994,238 @@ def choose_place(
     if os.path.lexists(src) and same_folder(src.parent, dest_dir):
         return Place(None, existing=src)
 
-    dest = dest_dir / src.name
-    i = 1
-    while True:
+    def holder(dest: Path) -> Path | None:
         # lexists, not exists: a copy onto a broken shortcut would be written
         # wherever the shortcut points, outside this folder.
         if os.path.lexists(dest):
-            holder = dest
-        else:
-            holder = (promised or {}).get(_name_key(dest))
-        if holder is None:
+            return dest
+        return (promised or {}).get(_name_key(dest))
+
+    if wanted:
+        dest = dest_dir / wanted
+        there = holder(dest)
+        if there is not None:
+            if same_contents(src, there):
+                return Place(None, existing=dest)
+            return Place(None, problem=f"the name asked for, {wanted}, is taken in that folder")
+        if promised is not None:
+            promised[_name_key(dest)] = src
+        return Place(dest, chosen=True)
+
+    label = folder_label(src.parent)
+    dest = dest_dir / src.name
+    tries = 0
+    while True:
+        there = holder(dest)
+        if there is None:
             break
-        # Compared with each numbered name too, so running the same copy again
+        # Compared with each new name too, so running the same copy again
         # does not add another one every time.
-        if same_contents(src, holder):
+        if same_contents(src, there):
             return Place(None, existing=dest)
-        dest = dest_dir / f"{src.stem}_{i}{src.suffix}"
-        i += 1
+        tries += 1
+        # The folder's name first, then numbers from 2: (909 Kit), (909 Kit) 2.
+        extra = f" {tries}" if tries > 1 else ""
+        dest = dest_dir / f"{src.stem} ({label}){extra}{src.suffix}"
     if promised is not None:
         promised[_name_key(dest)] = src
     return Place(dest)
+
+
+# Read where it is checked, so tests can stand in for another system.
+ON_WINDOWS = os.name == "nt"
+ON_MAC = sys.platform == "darwin"
+
+
+def same_drive(first: Path, second: Path) -> bool:
+    """True when both paths are on one drive.
+
+    A path that does not exist yet is judged by the nearest folder above it
+    that does, so a destination can be asked about before it is made.
+    """
+
+    def drive(path: Path) -> int | None:
+        path = Path(os.path.abspath(path))
+        while True:
+            try:
+                return os.stat(path).st_dev
+            except OSError:
+                if path.parent == path:
+                    return None
+                path = path.parent
+
+    one, two = drive(first), drive(second)
+    return one is not None and one == two
+
+
+def _drive_root(path: Path) -> str:
+    """The top of the drive ``path`` is on, on a Mac (under /Volumes) or on
+    Windows (any drive letter or network share). "" anywhere else, Linux
+    included: there the top isn't known from the path alone."""
+    text = str(path)
+    if ON_WINDOWS:
+        drive, _ = ntpath.splitdrive(text)
+        return drive + "\\" if drive else ""
+    parts = Path(text).parts
+    if ON_MAC and parts[:2] == ("/", "Volumes") and len(parts) >= 3:
+        return str(Path(*parts[:3]))
+    return ""
+
+
+# Where Linux puts drives that come and go.
+_LINUX_AREAS = (("/", "run", "media"), ("/", "media"), ("/", "mnt"))
+
+
+def _linux_drive_folders(path: Path) -> list[Path]:
+    """On Linux, each folder from the drives' area down to ``path``, the area
+    itself included: the drive is mounted on one of them, at a depth that
+    depends on the system (/media/<user>/<label>, /media/<label>, /mnt)."""
+    parts = Path(str(path)).parts
+    for area in _LINUX_AREAS:
+        if parts[: len(area)] == area and len(parts) > len(area):
+            return [Path(*parts[:i]) for i in range(len(area), len(parts) + 1)]
+    return []
+
+
+def _connected(folder: Path) -> bool:
+    """A drive is there: a folder with a drive mounted on it, or a shortcut
+    (/Volumes/Macintosh HD is a shortcut to /)."""
+    return os.path.isdir(folder) and (os.path.ismount(folder) or os.path.islink(folder))
+
+
+def drive_missing(path: Path) -> bool:
+    """True when the drive ``path`` was on isn't connected now. A path not on
+    a drive that comes and goes is on one that is always there.
+
+    A folder at the drive's place is not the drive: Linux keeps mount folders
+    made by hand or by fstab, and a Mac can leave an empty /Volumes/X after a
+    forced eject.
+    """
+    if ON_WINDOWS:
+        root = _drive_root(path)
+        return bool(root) and not os.path.isdir(root)
+    if ON_MAC:
+        root = _drive_root(path)
+        return bool(root) and not _connected(Path(root))
+    folders = _linux_drive_folders(path)
+    return bool(folders) and not any(_connected(folder) for folder in folders)
+
+
+def renamed_drive_hint(path: Path) -> str:
+    """What to do when a drive came back under another name."""
+    root = _drive_root(path)
+    example = f' (such as "{Path(root).name} 1")' if root and not ON_WINDOWS else ""
+    return f"If it now shows under another name{example}, eject it and plug it in again."
+
+
+# Asking for a rename that never replaces: macOS's renamex_np and Linux's
+# renameat2 take these flags (from <stdio.h> and <linux/fs.h>).
+_RENAME_EXCL = 0x4
+_RENAME_NOREPLACE = 0x1
+_AT_FDCWD = -100
+# What a system or drive says when it can't do a rename that never replaces.
+_CANNOT_REFUSE = {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}
+_no_replace_call = None
+
+
+def _rename_excl(src: Path, dst: Path) -> bool:
+    """Rename with the system's own promise never to replace ``dst``.
+
+    Returns False when this system or drive can't make that promise, so the
+    caller falls back. Raises ``FileExistsError`` when ``dst`` is taken, and
+    ``OSError`` for anything else.
+    """
+    global _no_replace_call
+    if _no_replace_call is None:
+        _no_replace_call = _find_no_replace_call()
+    if not _no_replace_call:
+        return False
+    import ctypes
+
+    if _no_replace_call(os.fsencode(src), os.fsencode(dst)) == 0:
+        return True
+    code = ctypes.get_errno()
+    if code in _CANNOT_REFUSE:
+        return False
+    # Given EEXIST, OSError makes a FileExistsError.
+    raise OSError(code, os.strerror(code), str(src), None, str(dst))
+
+
+def _find_no_replace_call():
+    """The system's rename that never replaces, or False when it has none."""
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+    except (ImportError, OSError):
+        return False
+    if ON_MAC:
+        call = getattr(libc, "renamex_np", None)
+        if call is None:
+            return False
+        call.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+        call.restype = ctypes.c_int
+        return lambda one, two: call(one, two, _RENAME_EXCL)
+    if sys.platform.startswith("linux"):
+        call = getattr(libc, "renameat2", None)
+        if call is None:
+            return False
+        call.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        call.restype = ctypes.c_int
+        return lambda one, two: call(_AT_FDCWD, one, _AT_FDCWD, two, _RENAME_NOREPLACE)
+    return False
+
+
+def _same_entry(one: Path, two: Path) -> bool:
+    """True when both names are one file or folder: a rename that only
+    changes capitals, on a disk that ignores them.
+
+    Two hard links of one file are one file too, so the names must also be
+    in the same folder and differ only in their capitals.
+    """
+    one, two = Path(one), Path(two)
+    if one.name.casefold() != two.name.casefold():
+        return False
+    try:
+        return os.path.samestat(os.stat(one.parent), os.stat(two.parent)) and os.path.samestat(
+            os.lstat(one), os.lstat(two)
+        )
+    except OSError:
+        return False
+
+
+def rename_no_replace(src: Path, dst: Path) -> None:
+    """Rename ``src`` to ``dst``, never replacing anything that has the name.
+
+    On macOS and Linux a plain rename replaces a file, or an empty folder,
+    that took the name after the last check. Here the system itself refuses,
+    where it can: a name taken at the last moment raises ``FileExistsError``.
+    Where it can't (an older system, or a drive that doesn't support it),
+    the name is checked just before the rename, as before. On Windows the
+    name is checked first too: Windows' own rename lets one hard link of a
+    file be renamed onto another without a word.
+    """
+    if ON_WINDOWS:
+        if os.path.lexists(dst) and not _same_entry(src, dst):
+            raise FileExistsError(errno.EEXIST, f"{Path(dst).name} is already taken", str(dst))
+        os.rename(src, dst)
+        return
+    if _same_entry(src, dst):
+        os.rename(src, dst)
+        # Between two hard links of one file a rename does nothing and says
+        # nothing, leaving the file under both names.
+        try:
+            still_there = Path(src).name in os.listdir(Path(src).parent)
+        except OSError:
+            still_there = False
+        if still_there:
+            raise FileExistsError(errno.EEXIST, f"{Path(dst).name} is already taken", str(dst))
+        return
+    if _rename_excl(src, dst):
+        return
+    if os.path.lexists(dst):
+        raise FileExistsError(errno.EEXIST, f"{Path(dst).name} is already taken", str(dst))
+    os.rename(src, dst)
 
 
 def copy_or_move(
@@ -983,63 +1247,172 @@ def copy_or_move(
     if not move:
         _copy_whole(src, place.target)
         return place.target
-    try:
-        os.rename(src, place.target)
-    except OSError:
-        # A rename cannot reach another drive, so the file is copied there and
-        # the original deleted once the copy is complete.
-        if os.path.lexists(place.target):
-            raise
-        if os.path.islink(src):
-            # The shortcut itself moves, not a copy of what it points to.
-            shutil.move(str(src), str(place.target))
-            return place.target
-        _copy_whole(src, place.target)
+    # Copying and deleting is only for a file really going to another drive.
+    # On the same drive a failed rename means the file can't be moved (locked,
+    # or in a folder that can't be changed); copying it then would leave it
+    # in both places.
+    if same_drive(src.parent, dest_dir):
         try:
-            os.unlink(src)
+            rename_no_replace(src, place.target)
+            return place.target
         except OSError as e:
-            raise OSError(
-                f"copied to {place.target}, but the original could not be deleted, "
-                f"so the file is now in both places ({e})"
-            ) from e
+            # The system can still say "another drive", for instance across a
+            # mounted folder that looks like part of this one.
+            if e.errno != errno.EXDEV:
+                if isinstance(e, FileExistsError):
+                    raise
+                raise OSError(
+                    f"it could not be moved, so it stayed where it was ({e.strerror or e})"
+                ) from e
+    if os.path.lexists(place.target):
+        raise FileExistsError(f"{place.target.name} appeared in that folder")
+    if os.path.islink(src):
+        # The shortcut itself moves, not a copy of what it points to.
+        os.symlink(os.readlink(src), place.target)
+    else:
+        _copy_whole(src, place.target, force=True)
+    try:
+        os.unlink(src)
+    except OSError as e:
+        raise OSError(
+            f"copied to {place.target}, but the original could not be deleted, "
+            f"so the file is now in both places ({e.strerror or e})"
+        ) from e
     return place.target
 
 
-# On the end of a copy's name until every byte is there.
-UNFINISHED = ".digr-unfinished"
+# The start of every temporary name Digr writes. A forced quit can leave one
+# behind; previews of that folder point them out, and Digr never deletes them,
+# except inside the hidden folder of one of its own folder moves.
+TEMP_PREFIX = ".digr-"
+_TEMP_LETTERS = string.ascii_lowercase + string.digits
 
 
-def _copy_whole(src: Path, target: Path) -> None:
+def _temp_name() -> str:
+    """A short temporary name, always 12 characters, whatever the real name is.
+
+    A name built from the real one made long paths longer still, past what
+    Windows allows.
+    """
+    return TEMP_PREFIX + "".join(secrets.choice(_TEMP_LETTERS) for _ in range(6))
+
+
+def is_leftover(name: str) -> bool:
+    """True for a temporary file Digr was writing when it was stopped."""
+    return name.startswith(TEMP_PREFIX) or ".digr-unfinished" in name
+
+
+def _version(path: Path) -> tuple[int, int] | None:
+    """The size and date of what a copy reads: through a shortcut, its target."""
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return (info.st_size, info.st_mtime_ns)
+
+
+def _flush(fd: int, full: bool) -> None:
+    """Send what is waiting for ``fd`` to the drive.
+
+    On a Mac only the full flush reaches the drive itself; it empties the whole
+    drive's cache, so it is slow, and one after many files covers them all.
+    """
+    flag = getattr(fcntl, "F_FULLFSYNC", None) if full else None
+    if flag is not None:
+        try:
+            fcntl.fcntl(fd, flag)
+            return
+        except OSError:
+            pass
+    os.fsync(fd)
+
+
+def force_to_disk(path: Path, full: bool = True) -> None:
+    """Make sure a file's contents are on the drive, not only on their way.
+
+    Without this, a drive pulled out just after a move can lose the copy after
+    the original is already deleted. ``full`` False is an ordinary flush, for
+    files that get one full flush of their drive later, before any original goes.
+    """
+    fd = os.open(path, os.O_RDWR | getattr(os, "O_BINARY", 0))
+    try:
+        _flush(fd, full)
+    finally:
+        os.close(fd)
+
+
+# What a drive or system says when it can't flush a folder. Nothing to wait for then.
+_CANNOT_FLUSH = {errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EBADF}
+
+
+def force_folder_to_disk(folder: Path, full: bool = True) -> None:
+    """Make sure a folder's list of names is on the drive.
+
+    A rename changes the folder, not the file: until the folder is written, a
+    drive pulled out can lose the new name, after the original is deleted.
+    Windows has no way to open a folder for this, so it does nothing there.
+    """
+    if ON_WINDOWS:
+        return
+    try:
+        fd = os.open(folder, os.O_RDONLY)
+    except OSError as e:
+        if e.errno in _CANNOT_FLUSH:
+            return
+        raise
+    try:
+        _flush(fd, full)
+    except OSError as e:
+        if e.errno not in _CANNOT_FLUSH:
+            raise
+    finally:
+        os.close(fd)
+
+
+# ``_copy_whole(force=PLAIN_FLUSH)``: each file gets an ordinary flush, for a
+# folder move that gives its whole drive one full flush before any original goes.
+PLAIN_FLUSH = "plain"
+
+
+def _copy_whole(src: Path, target: Path, force: bool | str = False) -> None:
     """Copy a file so that ``target`` only ever names a complete one.
 
     A full disk or an unplugged drive can stop a copy part way. Under the real
-    name, that half file would look like a good one.
+    name, that half file would look like a good one. ``force`` makes sure the
+    copy, and its name, are on the drive before returning, for a move that
+    deletes the original next: True with a full flush, ``PLAIN_FLUSH`` with an
+    ordinary one.
     """
-    # Cut short because disks limit the length of a name.
-    name = target.name[:50] + UNFINISHED
-    partial = target.with_name(name)
+    full = force is True
     # Made here and nowhere else: one left by an earlier copy, or by another
     # running now, is not ours to write over or to remove.
-    i = 1
     while True:
+        partial = target.with_name(_temp_name())
         try:
             open(partial, "xb").close()
             break
         except FileExistsError:
-            partial = target.with_name(f"{name}-{i}")
-            i += 1
-    before = file_state(src)
+            continue
+    before = _version(src)
     try:
         shutil.copyfile(src, partial)
+        if full:
+            force_to_disk(partial)
+        elif force:
+            force_to_disk(partial, full=False)
         # Saved again meanwhile, the copy is an older version or a mix of two,
         # and a move would go on to delete the only good one.
-        if file_state(src) != before:
+        if _version(src) != before:
             raise OSError("it changed while it was being copied, so it was left as it was")
-        # On macOS and Linux a rename replaces whatever has the name.
-        if os.path.lexists(target):
-            raise FileExistsError(f"{target.name} appeared in that folder during the copy")
-        os.rename(partial, target)
+        try:
+            rename_no_replace(partial, target)
+        except FileExistsError:
+            raise FileExistsError(f"{target.name} appeared in that folder during the copy") from None
+        if force:
+            force_folder_to_disk(target.parent, full=full)
     except BaseException:
+        # Also when Digr is being stopped. A clean-up that fails must not hide
+        # the reason the copy stopped, so its own error is dropped.
         try:
             os.unlink(partial)
         except OSError:
@@ -1053,15 +1426,24 @@ def _copy_whole(src: Path, target: Path) -> None:
         pass
 
 
-def parse_result_numbers(result_numbers: str) -> list[int]:
-    """Parse result numbers from a string like '1,3,7' or '1-5' or '1,3-5,7'."""
+def parse_result_numbers(result_numbers: str, highest: int | None = None) -> list[int]:
+    """Parse result numbers from a string like '1,3,7' or '1-5' or '1,3-5,7'.
+
+    ``highest``: the last number in the list. A range ends one past it at
+    most, so "1-999999999" is never a billion numbers, and the one past the
+    end still shows as not in the list. A range that starts past the end
+    keeps its first number, which shows as not in the list too.
+    """
     indices = []
     for part in result_numbers.split(","):
         part = part.strip()
         if "-" in part:
             try:
                 start, end = part.split("-", 1)
-                indices.extend(range(int(start.strip()), int(end.strip()) + 1))
+                first, last = int(start.strip()), int(end.strip())
+                if highest is not None:
+                    last = min(last, max(first, highest + 1))
+                indices.extend(range(first, last + 1))
             except (ValueError, TypeError):
                 continue
         else:
