@@ -19,6 +19,7 @@ from tests.test_move_folder_drives import (  # noqa: F401 (fixtures)
     kits,
     two_drives,
 )
+from tests.test_small_edges import _preview, four_kicks  # noqa: F401 (fixtures)
 
 
 # ---------------------------------------------------------------------------
@@ -72,3 +73,24 @@ async def test_a_move_killed_while_removing_finishes_after_a_restart(kits, tmp_p
     assert "Moved the folder" in replies[-1]
     assert _snapshot(_drive(tmp_path) / "Drum Kits") == before
     assert not kits.exists()
+
+
+# ---------------------------------------------------------------------------
+# A range wholly past the end (#6)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_result_numbers_wholly_past_the_end_are_not_valid(four_kicks):
+    preview = await _preview(four_kicks, "6-9", None)
+
+    assert "None of the result numbers are valid" in preview
+    assert "Could not parse" not in preview
+
+
+@pytest.mark.asyncio
+async def test_a_leave_out_wholly_past_the_end_is_listed_as_ignored(four_kicks):
+    preview = await _preview(four_kicks, "1-4", "6-9")
+
+    assert "\nNot in this list, so ignored (1):\n  - 6\n" in preview
+    assert "Left out, as asked" not in preview

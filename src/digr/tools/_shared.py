@@ -1428,7 +1428,8 @@ def parse_result_numbers(result_numbers: str, highest: int | None = None) -> lis
 
     ``highest``: the last number in the list. A range ends one past it at
     most, so "1-999999999" is never a billion numbers, and the one past the
-    end still shows as not in the list.
+    end still shows as not in the list. A range that starts past the end
+    keeps its first number, which shows as not in the list too.
     """
     indices = []
     for part in result_numbers.split(","):
@@ -1436,10 +1437,10 @@ def parse_result_numbers(result_numbers: str, highest: int | None = None) -> lis
         if "-" in part:
             try:
                 start, end = part.split("-", 1)
-                last = int(end.strip())
+                first, last = int(start.strip()), int(end.strip())
                 if highest is not None:
-                    last = min(last, highest + 1)
-                indices.extend(range(int(start.strip()), last + 1))
+                    last = min(last, max(first, highest + 1))
+                indices.extend(range(first, last + 1))
             except (ValueError, TypeError):
                 continue
         else:
