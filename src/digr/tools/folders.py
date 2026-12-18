@@ -654,6 +654,13 @@ def _copy_matches(copy: Path, kind: str, copied) -> bool:
     return now is not None and now[0] == copied[0] and abs(now[1] - copied[1]) <= DATE_SLACK_NS
 
 
+def _looks_copied(copy: Path, kind: str, original) -> bool:
+    """True for a file in the hidden folder that matches the original, as
+    ``original`` is now, the way Digr's copy of it does: one Digr wrote but
+    didn't get to list (a forced quit, a flush that failed after the rename)."""
+    return kind == "file" and original is not None and _copy_matches(copy, kind, original)
+
+
 def _is_temp_file(name: str) -> bool:
     """A temporary file Digr's copying writes (``.digr-`` and six letters)."""
     return name != MARKER and name.startswith(TEMP_PREFIX) and len(name) == len(TEMP_PREFIX) + 6
@@ -1059,13 +1066,17 @@ def _start(kind: str, src: Path, target: Path, contents: Contents, undo_of: str 
             _drop(code)
     marker = _ours(job.hidden, src, target)
     if marker:
+        # Written into the marker with this job's value, so the earlier run's
+        # files stay known as Digr's.
         job.written = [w for w in marker.get("written", []) if isinstance(w, str)]
         try:
             # Taken over: from here the marker names this job, so any other
             # job of the same move stops at its next step.
             _write_marker(job)
         except OSError:
-            pass
+            # Not taken over: nothing from the earlier run is reused, and the
+            # first step goes on as a new copy.
+            job.written = []
         else:
             for relative, state in _reusable(job.hidden, src, items).items():
                 job.done[relative] = state
@@ -1106,12 +1117,13 @@ def _stop(job: FolderJob, why: str, details: str = "", mark: bool = True) -> str
     """End a job early. The hidden copy stays, so a new preview can reuse it.
 
     ``mark`` False leaves the marker alone: the hidden folder is no longer
-    this job's to write in.
+    this job's to write in. Even with ``mark``, a marker another job has
+    taken over is never written over.
     """
     _jobs.pop(job.code, None)
     if mark:
         try:
-            _write_marker(job)
+            _mark_again(job)
         except OSError:
             pass
     return (
@@ -1197,11 +1209,20 @@ def _copy_items(job: FolderJob, start: float) -> str:
         copy = job.hidden / relative
         try:
             if os.path.lexists(copy):
+                # Replaced through a shortcut on the way, the "copy" could be
+                # anything, the original itself included.
+                if not _inside(job.hidden, relative):
+                    return _stop(job, f"{copy} is reached through a shortcut that leads out of the hidden folder")
                 # Finder writes its own file wherever it looks; that one is replaced.
-                if relative not in job.written and kind != "finder":
+                # A file that matches the original as Digr's copy does is one it
+                # wrote but didn't get to list: replacing it loses nothing.
+                if relative not in job.written and kind != "finder" and not _looks_copied(copy, kind, now):
                     return _stop(job, f"{copy} is in the hidden folder, and Digr did not put it there")
                 # Ours from an earlier run, but no longer matching: copied again.
                 os.unlink(copy)
+            # Listed before the copy, so one that fails after its rename is still Digr's.
+            if relative not in job.written:
+                job.written.append(relative)
             copy.parent.mkdir(parents=True, exist_ok=True)
             if kind == "shortcut":
                 os.symlink(now, copy)
@@ -1210,8 +1231,6 @@ def _copy_items(job: FolderJob, start: float) -> str:
                 _copy_whole(original, copy, force=PLAIN_FLUSH)
         except OSError as e:
             return _stop(job, f"{relative} could not be copied ({e})")
-        if relative not in job.written:
-            job.written.append(relative)
         job.done[relative] = now if kind == "shortcut" else file_state(original)
         if kind == "file" and not _copy_matches(copy, kind, job.done[relative]):
             # Checked again before naming and before each original goes, so a
@@ -1305,10 +1324,6 @@ def _name_it(job: FolderJob) -> str:
         except HistoryError as e:
             return _stop(job, f"{e}, and without it the move could not be undone")
     try:
-        (job.hidden / MARKER).unlink()
-    except OSError:
-        pass
-    try:
         rename_no_replace(job.hidden, job.target)
     except OSError as e:
         warning = ""
@@ -1318,6 +1333,13 @@ def _name_it(job: FolderJob) -> str:
             return _stop(job, f"the name {job.target.name} was taken in {job.target.parent} since the preview", warning)
         return _stop(job, f"the finished copy could not be given its name ({e.strerror or e})", warning)
     job.phase = "remove"
+    # Only after the name: a forced quit between the two leaves the copy named
+    # and in sight, with this one small file in it, never a finished copy
+    # hidden with no marker to say whose it is.
+    try:
+        (job.target / MARKER).unlink()
+    except OSError:
+        pass
     return ""
 
 
@@ -1386,8 +1408,10 @@ def _remove_empty_folders(folder: Path) -> list[str]:
         except OSError:
             pass
     left = []
-    for dirpath, _dirnames, filenames in os.walk(folder):
+    for dirpath, dirnames, filenames in os.walk(folder):
+        # A shortcut to a folder is listed with the folders, never walked into.
         left += [str(Path(dirpath, name)) for name in filenames]
+        left += [str(Path(dirpath, name)) for name in dirnames if os.path.islink(Path(dirpath, name))]
     return left
 
 
@@ -1533,9 +1557,19 @@ def _cancel(src: Path, target: Path, confirm: bool, preview_code: str) -> str:
     # The marker is a file on the drive anyone can change: only paths that stay
     # inside the hidden folder are ever removed.
     outside = [w for w in written if not _inside(hidden, w)]
+    # Files Digr wrote but didn't get to list, found by matching the originals.
+    for relative in _approved_files(job, src):
+        if (
+            relative not in written
+            and _inside(hidden, relative)
+            and _looks_copied(hidden / relative, "file", file_state(src / relative))
+        ):
+            written.append(relative)
+    # A shortcut to a folder goes as a shortcut; never what it points to.
     removable = [
-        w for w in written
-        if w not in outside and os.path.lexists(hidden / w) and not os.path.isdir(hidden / w)
+        w for w in sorted(written)
+        if w not in outside and os.path.lexists(hidden / w)
+        and (os.path.islink(hidden / w) or not os.path.isdir(hidden / w))
     ]
     skipped = _name_list("Listed in the marker but not inside the hidden folder, so never removed", outside)
     action = f"cancel|{src}|{target}"
@@ -1571,6 +1605,17 @@ def _cancel(src: Path, target: Path, confirm: bool, preview_code: str) -> str:
     left = _remove_empty_folders(hidden) if os.path.isdir(hidden) else []
     text = f"Removed Digr's unfinished copy of {src}. The original was not touched.\n"
     return text + _name_list(f"Not written by Digr, so left in {hidden}", left) + skipped
+
+
+def _approved_files(job: FolderJob | None, src: Path) -> list[str]:
+    """The files a move covers: the job's, else the original folder's now."""
+    if job is not None:
+        entries = job.entries
+    elif os.path.isdir(src) and not os.path.islink(src):
+        entries = read_contents(src).entries
+    else:
+        return []
+    return [entry[0] for entry in entries if entry[1] == "file"]
 
 
 def _inside(hidden: Path, relative: str) -> bool:
