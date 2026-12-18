@@ -339,16 +339,29 @@ def folder_jobs_path() -> Path:
     return default_config_dir() / FOLDER_JOBS_FILENAME
 
 
+def read_folder_jobs() -> dict[str, dict]:
+    """Every saved unfinished folder move, oldest first. A missing store is
+    empty; one that can't be read raises ``HistoryError``, so a caller that
+    trusts the store over its own memory can tell "no job" from "don't know"."""
+    path = folder_jobs_path()
+    try:
+        jobs = json.loads(path.read_text(encoding="utf-8", errors="surrogateescape"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        raise HistoryError(f"the unfinished folder moves at {path} could not be read ({e})") from e
+    if not isinstance(jobs, dict):
+        raise HistoryError(f"the unfinished folder moves at {path} could not be read")
+    return {code: job for code, job in jobs.items() if isinstance(job, dict)}
+
+
 def saved_folder_jobs() -> dict[str, dict]:
     """Every saved unfinished folder move, oldest first. A store that can't be
     read counts as empty: it only spares the user a new preview."""
     try:
-        jobs = json.loads(folder_jobs_path().read_text(encoding="utf-8", errors="surrogateescape"))
-    except (OSError, ValueError):
+        return read_folder_jobs()
+    except HistoryError:
         return {}
-    if not isinstance(jobs, dict):
-        return {}
-    return {code: job for code, job in jobs.items() if isinstance(job, dict)}
 
 
 def save_folder_job(code: str, job: dict, keep: int) -> list[str]:

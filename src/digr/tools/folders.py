@@ -29,6 +29,7 @@ import ntpath
 import os
 import secrets
 import shutil
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -227,7 +228,9 @@ def refusal(folder: Path, target: Path) -> str:
     for name, place in relied_on:
         if _within(place, folder):
             return f"it is {name} ({place}), or holds it"
-    for name, library in get_libraries().items():
+    # A copy: a step runs in a worker thread, and add_library may change the
+    # libraries meanwhile.
+    for name, library in list(get_libraries().items()):
         if _within(library, folder):
             return f"it is the library '{name}', or holds it"
     if folder.suffix.lower() == ".app":
@@ -431,10 +434,14 @@ async def move_folder(
     if job_code.strip():
         job = _find_job(job_code.strip().lower())
         if job is None:
+            elsewhere = (
+                " It may have been finished or cancelled in another chat."
+                if job_code.strip().lower() in _ended_elsewhere else ""
+            )
             return (
-                f"ERROR: There is no unfinished move with the job code '{job_code.strip()}'. "
-                "Ask for a new preview of the same move: it finds what was already copied "
-                "and reuses it."
+                f"ERROR: There is no unfinished move with the job code '{job_code.strip()}'."
+                f"{elsewhere} Ask for a new preview of the same move: it finds what was "
+                "already copied and reuses it."
             )
         if job.code in _working:
             return STILL_WORKING
@@ -712,6 +719,9 @@ class FolderJob:
     # Written into the marker: a hidden folder whose marker has another value
     # was deleted, replaced or taken over by another job since the last step.
     job_id: str = field(default_factory=lambda: secrets.token_hex(8))
+    # True when the store holds this copy's latest state. Not stored: a copy
+    # that couldn't be saved is newer than the store, so it wins over it.
+    saved: bool = False
 
     @property
     def hidden(self) -> Path:
@@ -779,17 +789,28 @@ def _from_saved(data: dict) -> FolderJob | None:
     return job
 
 
-def _remember(job: FolderJob) -> None:
-    """Keep a job in memory and in the store, dropping the oldest past ``MAX_JOBS``."""
+def _keep(job: FolderJob) -> None:
+    """Keep a job in memory, dropping the oldest past ``MAX_JOBS``.
+
+    Trimmed through a copy of the codes, and never by ``del``: a step's
+    worker thread and the chat's own thread may both be trimming.
+    """
     _jobs.pop(job.code, None)
     _jobs[job.code] = job
     while len(_jobs) > MAX_JOBS:
-        del _jobs[next(iter(_jobs))]
+        _jobs.pop(next(iter(list(_jobs))), None)
+
+
+def _remember(job: FolderJob) -> None:
+    """Keep a job in memory and in the store, dropping the oldest past ``MAX_JOBS``."""
+    _keep(job)
     try:
         dropped = _rename_log.save_folder_job(job.code, _saved(job), MAX_JOBS)
     except (OSError, HistoryError):
         # Carrying on still works until Digr restarts; a new preview reuses the copy after.
+        job.saved = False
         return
+    job.saved = True
     for code in dropped:
         _jobs.pop(code, None)
 
@@ -803,16 +824,42 @@ def _drop(code: str) -> None:
         pass
 
 
+# Codes this Digr knew whose job the store no longer holds: another Digr
+# (Claude Desktop's or Claude Code's) finished or cancelled it.
+_ended_elsewhere: set[str] = set()
+
+
 def _find_job(code: str) -> FolderJob | None:
-    """The unfinished job with this code: in memory, else saved before a restart."""
-    job = _jobs.get(code)
+    """The unfinished job with this code.
+
+    The store wins over memory: Claude Desktop's and Claude Code's Digr share
+    it, and either may have carried the job on since. Memory wins only when
+    its copy is newer (it couldn't be saved), or the store can't be read.
+    A job part way through a step here is that very job.
+    """
+    working = _working.get(code)
+    if working is not None:
+        return working
+    mine = _jobs.get(code)
+    try:
+        stored = _rename_log.read_folder_jobs()
+    except HistoryError:
+        return mine
+    data = stored.get(code)
+    if data is None:
+        if mine is not None and mine.saved:
+            # Saved once and gone from the store since: finished or cancelled elsewhere.
+            _jobs.pop(code, None)
+            _ended_elsewhere.add(code)
+            return None
+        return mine
+    if mine is not None and not mine.saved:
+        return mine
+    job = _from_saved(data)
     if job is None:
-        saved = _rename_log.saved_folder_jobs().get(code)
-        job = _from_saved(saved) if saved else None
-        if job is not None:
-            _jobs[code] = job
-            while len(_jobs) > MAX_JOBS:
-                del _jobs[next(iter(_jobs))]
+        return mine
+    job.saved = True
+    _keep(job)
     return job
 
 
@@ -830,7 +877,7 @@ def _removing(matches) -> FolderJob | None:
 
 def _job_for(src: Path, target: Path) -> FolderJob | None:
     """The unfinished job of this move: in memory, else saved before a restart."""
-    job = next((j for j in _jobs.values() if _is_move(str(j.src), str(j.target), src, target)), None)
+    job = next((j for j in list(_jobs.values()) if _is_move(str(j.src), str(j.target), src, target)), None)
     if job is None:
         for code, data in _rename_log.saved_folder_jobs().items():
             if _is_move(data.get("source"), data.get("target"), src, target):
@@ -853,8 +900,11 @@ def _finish_hint(job: FolderJob) -> str:
 
 
 def _new_job_code() -> str:
+    """A code no job in memory or in the store has: after a restart memory is
+    empty, and a saved job with the same code would be replaced."""
+    saved = _rename_log.saved_folder_jobs()
     code = ""
-    while not code or code in _jobs:
+    while not code or code in _jobs or code in saved:
         code = "".join(secrets.choice(_CODE_LETTERS) for _ in range(5))
     return code
 
@@ -1356,14 +1406,44 @@ def _working_on(src: Path, target: Path) -> bool:
     return any(_is_move(str(job.src), str(job.target), src, target) for job in list(_working.values()))
 
 
+def _not_working(job: FolderJob) -> None:
+    if _working.get(job.code) is job:
+        _working.pop(job.code, None)
+
+
 async def _run_apart(job: FolderJob, start: float) -> str:
     """Run one step in a worker thread, so other chats aren't held up while
-    files are copied. A second call for the job meanwhile is turned away."""
+    files are copied. A second call for the job meanwhile is turned away.
+
+    The thread, not the chat, says when the step is over: an app that gives
+    up waiting cancels the chat's wait, but the thread copies on, and a
+    carry-on then must not start a second one in the same hidden folder. A
+    cancel before the thread starts means it never will, so the job is free.
+    """
+    lock = threading.Lock()
+    state = {"started": False, "abandoned": False}
+
+    def in_thread() -> str:
+        with lock:
+            if state["abandoned"]:
+                return ""
+            state["started"] = True
+        try:
+            return _run(job, start)
+        finally:
+            _not_working(job)
+
     _working[job.code] = job
     try:
-        return await asyncio.to_thread(_run, job, start)
-    finally:
-        _working.pop(job.code, None)
+        return await asyncio.to_thread(in_thread)
+    except BaseException:
+        # A cancel, or a thread that could not be started at all.
+        with lock:
+            state["abandoned"] = True
+            started = state["started"]
+        if not started:
+            _not_working(job)
+        raise
 
 
 def _run(job: FolderJob, start: float) -> str:
