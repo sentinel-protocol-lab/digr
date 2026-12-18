@@ -172,8 +172,25 @@ def _within(inner: Path, outer: Path) -> bool:
 
 def _same_path(one: Path, two: Path) -> bool:
     """True when two paths are one place, however each was typed: asked of
-    the disk when both are there, compared as real paths when not."""
-    return same_folder(one, two) or _name_key(_real(one)) == _name_key(_real(two))
+    the disk when both are there, compared as real paths when not.
+
+    When both are there the disk's answer is final: on a disk that tells
+    capitals apart, "Kit" and "kit" are two folders.
+    """
+    if os.path.exists(one) and os.path.exists(two):
+        return same_folder(one, two)
+    return _name_key(_real(one)) == _name_key(_real(two))
+
+
+def _is_move(source, target, src: Path, dest: Path) -> bool:
+    """True when a saved ``source`` and ``target`` are this move's."""
+    return (
+        isinstance(source, str)
+        and isinstance(target, str)
+        and bool(source and target)
+        and _same_path(Path(source), src)
+        and _same_path(Path(target), dest)
+    )
 
 
 def refusal(folder: Path, target: Path) -> str:
@@ -300,11 +317,12 @@ def _preview(
         )
     if os.path.isdir(target.parent):
         own = _hidden(target).name
-        leftovers = sorted(
-            str(target.parent / n)
-            for n in os.listdir(target.parent)
-            if is_leftover(n) and n != own
-        )
+        try:
+            names = os.listdir(target.parent)
+        except OSError:
+            # A folder Digr may write in but not list: no leftovers to point out.
+            names = []
+        leftovers = sorted(str(target.parent / n) for n in names if is_leftover(n) and n != own)
         text += _name_list(LEFTOVERS_HEADING, leftovers)
     text += "\n" + PROJECTS_LINE.format(
         these="samples in this folder", them="them", change="rename" if renaming else "move"
@@ -397,7 +415,9 @@ async def move_folder(
             "ERROR: Nothing to do. Give a destination to move the folder into, a new_name "
             "to rename it, or both."
         )
-    if target == src:
+    # The same folder, however the destination was typed, and exactly the same
+    # name. A name whose capitals change is a rename, and goes ahead.
+    if target.name == src.name and (target.parent == src.parent or same_folder(target.parent, src.parent)):
         return f"Nothing to do: {src} already has that name in that place."
     if cancel:
         return _cancel(src, target, confirm, preview_code)
@@ -447,6 +467,14 @@ async def move_folder(
     return _rename_whole(kind, src, target, contents)
 
 
+# Said when a move that was recorded didn't happen, and the record couldn't
+# be taken back out either.
+HISTORY_STILL_LISTS = (
+    "\nWARNING: the undo history still lists this move, which didn't happen. "
+    "undo_change will show it as gone; removing it is safe."
+)
+
+
 def _rename_whole(kind: str, src: Path, target: Path, contents: Contents) -> str:
     """Move or rename a folder on its own drive in one step."""
     # Asked again at the last moment: on macOS and Linux a rename replaces an
@@ -465,13 +493,13 @@ def _rename_whole(kind: str, src: Path, target: Path, contents: Contents) -> str
         target.parent.mkdir(parents=True, exist_ok=True)
         os.rename(src, target)
     except OSError as e:
-        finish_change(change_id, [])
+        warning = "" if finish_change(change_id, []) else HISTORY_STILL_LISTS
         if e.errno == errno.EXDEV:
             return (
                 "NOT DONE: this turned out to be another drive. Nothing was moved. Ask for "
-                "a new preview: it will move the folder in steps."
+                "a new preview: it will move the folder in steps." + warning
             )
-        return f"NOT DONE: the folder could not be moved ({e.strerror or e}). Nothing was moved."
+        return f"NOT DONE: the folder could not be moved ({e.strerror or e}). Nothing was moved." + warning
     done = "Renamed" if kind == FOLDER_RENAME else "Moved"
     return (
         f"{done} the folder {src}\n   to {target}\n"
@@ -513,6 +541,11 @@ MAX_JOBS = 20
 _CODE_LETTERS = "bcdfghjkmnpqrstvwxz"
 
 
+# The longest name most drives take, in bytes. The hidden folder's name is
+# the real one with 17 more, so a long name can fit and its hidden one not.
+NAME_BYTES = 255
+
+
 def _hidden(target: Path) -> Path:
     """Where the copy is made until every file has arrived."""
     return target.parent / f".{target.name}.digr-unfinished"
@@ -529,7 +562,7 @@ def _read_marker(hidden: Path) -> dict | None:
 def _ours(hidden: Path, src: Path, target: Path) -> dict | None:
     """The marker of an unfinished copy of exactly this move, or None."""
     marker = _read_marker(hidden)
-    if marker and marker.get("source") == str(src) and marker.get("target") == str(target):
+    if marker and _is_move(marker.get("source"), marker.get("target"), src, target):
         return marker
     return None
 
@@ -741,10 +774,10 @@ def _removing(matches) -> FolderJob | None:
 
 def _job_for(src: Path, target: Path) -> FolderJob | None:
     """The unfinished job of this move: in memory, else saved before a restart."""
-    job = next((j for j in _jobs.values() if j.src == src and j.target == target), None)
+    job = next((j for j in _jobs.values() if _is_move(str(j.src), str(j.target), src, target)), None)
     if job is None:
         for code, data in _rename_log.saved_folder_jobs().items():
-            if data.get("source") == str(src) and data.get("target") == str(target):
+            if _is_move(data.get("source"), data.get("target"), src, target):
                 return _find_job(code)
     return job
 
@@ -786,6 +819,12 @@ def _other_drive_lines(src: Path, target: Path, contents: Contents) -> tuple[str
     items = _items(src, contents.entries)
     reuse: dict[str, tuple] = {}
     text = "\nAnother drive: "
+    if len(os.fsencode(hidden.name)) > NAME_BYTES:
+        return text + "\n", (
+            f"\nNOT DONE: the name {target.name} is too long to copy to another drive in steps "
+            f"(Digr's hidden folder for it, {hidden.name}, would pass {NAME_BYTES} bytes). "
+            "Nothing was moved. Ask the user for a shorter new_name."
+        )
     if os.path.lexists(hidden):
         if _ours(hidden, src, target) is None:
             return text + "\n", (
@@ -860,10 +899,10 @@ def _start(kind: str, src: Path, target: Path, contents: Contents, undo_of: str 
     # A second go-ahead for the same move replaces the first job, so two
     # never write into one hidden folder.
     for code, other in list(_jobs.items()):
-        if other.src == src and other.target == target:
+        if _is_move(str(other.src), str(other.target), src, target):
             _drop(code)
     for code, data in _rename_log.saved_folder_jobs().items():
-        if data.get("source") == str(src) and data.get("target") == str(target):
+        if _is_move(data.get("source"), data.get("target"), src, target):
             _drop(code)
     marker = _ours(job.hidden, src, target)
     if marker:
@@ -939,9 +978,38 @@ def _gone(job: FolderJob) -> str:
     )
 
 
+def _refused_now(job: FolderJob, why: str) -> str:
+    """A job whose folder may no longer be moved there.
+
+    Still copying: it stops, as any other stop. Already named: the job is
+    kept, with every original not yet removed, so it can finish once the
+    reason is cleared; dropped, nothing could finish it.
+    """
+    verb = "moved back" if job.undo_of else "moved"
+    if job.phase == "copy":
+        return _stop(job, f"{job.src} can't be {verb} now, because {why}")
+    return (
+        f"NOT DONE: {job.src} can't be {verb} now, because {why}. Nothing more was removed "
+        f"from it: {_left_to_remove(job):,} original(s) are still there, and the folder has its "
+        f"real name at {job.target}.\nOnce that is cleared, carry on to finish."
+        + _carry_on(job)
+    )
+
+
 def _copy_step(job: FolderJob, start: float) -> str:
     """Copy until every file has arrived or the step's time is up. Returns a
-    reply when the job stops here, or "" when every file has arrived."""
+    reply when the job stops here, or "" when every file has arrived.
+
+    A drive that won't let Digr make its hidden folder, write its marker or
+    clear an old copy stops the job with the reason, keeping every original.
+    """
+    try:
+        return _copy_items(job, start)
+    except OSError as e:
+        return _stop(job, f"Digr's unfinished copy in {job.hidden} could not be made or updated ({e.strerror or e})")
+
+
+def _copy_items(job: FolderJob, start: float) -> str:
     if job.done or job.written:
         # Made again, the folder would be named without what was copied
         # into the one that is gone, and every original then removed.
@@ -1090,9 +1158,10 @@ def _name_it(job: FolderJob) -> str:
     try:
         os.rename(job.hidden, job.target)
     except OSError as e:
-        if job.change_id:
-            finish_change(job.change_id, [])
-        return _stop(job, f"the finished copy could not be given its name ({e.strerror or e})")
+        warning = ""
+        if job.change_id and not finish_change(job.change_id, []):
+            warning = HISTORY_STILL_LISTS
+        return _stop(job, f"the finished copy could not be given its name ({e.strerror or e})", warning)
     job.phase = "remove"
     return ""
 
@@ -1180,6 +1249,11 @@ def _run(job: FolderJob) -> str:
 def _step(job: FolderJob) -> str:
     """One step of a job."""
     start = _clock()
+    # Asked again at every step: a library added over the folder, or the
+    # folder swapped for a shortcut, since the last one.
+    why = refusal(job.src, job.target)
+    if why:
+        return _refused_now(job, why)
     if job.phase == "copy":
         stopped = _copy_step(job, start)
         if stopped:
@@ -1238,8 +1312,16 @@ def _cancel(src: Path, target: Path, confirm: bool, preview_code: str) -> str:
             f"NOT DONE: there is no unfinished copy of this move at {hidden}. Nothing was "
             "removed."
         )
-    written = sorted(set(job.written if job else marker.get("written", [])))
-    removable = [w for w in written if os.path.lexists(hidden / w) and not os.path.isdir(hidden / w)]
+    listed = job.written if job else marker.get("written", [])
+    written = sorted({w for w in listed if isinstance(w, str)} if isinstance(listed, list) else set())
+    # The marker is a file on the drive anyone can change: only paths that stay
+    # inside the hidden folder are ever removed.
+    outside = [w for w in written if not _inside(hidden, w)]
+    removable = [
+        w for w in written
+        if w not in outside and os.path.lexists(hidden / w) and not os.path.isdir(hidden / w)
+    ]
+    skipped = _name_list("Listed in the marker but not inside the hidden folder, so never removed", outside)
     action = f"cancel|{src}|{target}"
     reason = why_not_approved(preview_code, action, [], tuple(removable)) if confirm else ""
     if not confirm or reason:
@@ -1250,7 +1332,8 @@ def _cancel(src: Path, target: Path, confirm: bool, preview_code: str) -> str:
             f"Remove Digr's unfinished copy in {hidden}: {len(removable)} file(s) it wrote "
             "there, then any Finder files and the folders left empty. The original folder "
             "is not touched.\n"
-            f"\nPreview code: {code}\n"
+            + skipped
+            + f"\nPreview code: {code}\n"
             "ACTION REQUIRED: Show the user this preview and ask for their go-ahead. Only "
             "after they say yes, call again with cancel=true, confirm=true and this "
             "preview_code."
@@ -1271,7 +1354,18 @@ def _cancel(src: Path, target: Path, confirm: bool, preview_code: str) -> str:
         _remove_finder_files(hidden)
     left = _remove_empty_folders(hidden) if os.path.isdir(hidden) else []
     text = f"Removed Digr's unfinished copy of {src}. The original was not touched.\n"
-    return text + _name_list(f"Not written by Digr, so left in {hidden}", left)
+    return text + _name_list(f"Not written by Digr, so left in {hidden}", left) + skipped
+
+
+def _inside(hidden: Path, relative: str) -> bool:
+    """True when ``relative`` names a place inside ``hidden``: no drive, no
+    root, no "..", and no shortcut on the way that leads out. The last part
+    may itself be a shortcut: removing one removes the shortcut, never what
+    it points to."""
+    path = Path(relative)
+    if not relative or path.is_absolute() or path.drive or path.root or ".." in path.parts:
+        return False
+    return _within((hidden / path).parent, hidden)
 
 
 # ---------------------------------------------------------------------------
