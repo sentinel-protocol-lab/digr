@@ -20,9 +20,9 @@ from scipy.signal import resample_poly, stft as scipy_stft
 # importing the optional audio engine. Re-exported here so existing callers
 # are unaffected.
 from ._query import (
+    BPM_LABEL_MIN,
     BPM_LABEL_TOLERANCE,
     BPM_MAX,
-    BPM_MIN,
     PITCH_NAMES,
     SOURCE_DETECTED,
     SOURCE_LABEL_CONFIRMED,
@@ -35,12 +35,12 @@ from ._query import (
 )
 
 # The ACF's own candidate search range in _tempo_from_onset_env, below --
-# deliberately NOT the same constant as BPM_MIN/BPM_MAX. Those gate what a
-# human-typed label is allowed to say; this gates what the algorithm itself
+# deliberately NOT the same constant as BPM_LABEL_MIN/BPM_MAX. Those gate what
+# a human-typed label is allowed to say; this gates what the algorithm itself
 # may output from raw audio, a different question, and every tempo-accuracy
 # number this project has measured was taken against this exact range.
-# Narrowing it to BPM_MIN would be an unmeasured change to the detector, not
-# a constant cleanup.
+# Moving it would be an unmeasured change to the detector, not a constant
+# cleanup.
 _DETECTOR_MIN_BPM = 30.0
 
 # How close detection must land to a filename label before the two count as
@@ -514,9 +514,9 @@ def detect_tempo_with_hint(
         # the explicit tag — but flag low confidence since the algorithm
         # couldn't confirm it independently. hint_bpm is always
         # extract_bpm_from_filename's own output, already gated to
-        # [BPM_MIN, BPM_MAX], so this re-checks the same bound rather than a
+        # [BPM_LABEL_MIN, BPM_MAX], so this re-checks the same bound rather than a
         # separately-chosen one -- a value outside it cannot reach here.
-        if BPM_MIN <= hint_bpm <= BPM_MAX:
+        if BPM_LABEL_MIN <= hint_bpm <= BPM_MAX:
             return TempoResult(
                 hint_bpm, min(tempo_confidence, 0.25), SOURCE_LABEL_ONLY, detected
             )
@@ -527,6 +527,12 @@ def detect_tempo_with_hint(
 # ---------------------------------------------------------------------------
 # Chromagram (key detection)
 # ---------------------------------------------------------------------------
+
+# Audio whose loudest moment is below -90 dB cannot be heard. The level is the
+# mean square of the audio, weighted by the window; the summed power of a
+# Hann-windowed spectrum reads 0.75 times it, hence the factor.
+_SILENCE_FLOOR_POWER = 0.75 * 10 ** (-90 / 10)
+
 
 def compute_chroma(
     y: np.ndarray,
@@ -547,6 +553,10 @@ def compute_chroma(
     quarter as many frames keeps the spectrum held in memory about the same
     size.
 
+    Audio with no moment louder than -90 dB comes back as all zeros. The test
+    is on the loudest moment, not on each one: audio with anything audible in
+    it is read whole, quiet passages included.
+
     Returns shape (12, T) matching ``librosa.feature.chroma_cqt``.
     """
     # Compute STFT power spectrum
@@ -559,6 +569,11 @@ def compute_chroma(
         window="hann",
     )
     power = np.abs(Zxx) ** 2
+
+    # Normalising each frame below would blow inaudible noise up to the same
+    # size as music, so it is cleared here first.
+    if float(power.sum(axis=0).max()) < _SILENCE_FLOOR_POWER:
+        power = np.zeros_like(power)
 
     # Build chroma filterbank: map each FFT bin to its pitch class
     n_bins = len(f)
@@ -615,9 +630,13 @@ class KeyResult(NamedTuple):
     compares pitch-class energy and has no way to tell A minor from C major,
     so claiming either would be inventing the half of the answer it cannot
     compute. A filename that says "Am" is the only source of a mode here.
+
+    Audio with no pitch in it measures nothing: ``detected_pitch`` is None,
+    and ``pitch`` is None too unless a label supplies one. No note number can
+    stand for "nothing", since 0 is C.
     """
 
-    pitch: int
+    pitch: int | None
     mode: str | None
     confidence: float
     source: str
@@ -625,16 +644,25 @@ class KeyResult(NamedTuple):
     # to ``pitch`` when ``source`` is detected; when it is not, this is the
     # only way a caller can say WHAT detection found rather than merely that
     # it disagreed.
-    detected_pitch: int
+    detected_pitch: int | None
 
     @property
-    def name(self) -> str:
+    def heard(self) -> bool:
+        """Whether the audio had any pitch to measure."""
+        return self.detected_pitch is not None
+
+    @property
+    def name(self) -> str | None:
         """The key as written, with the mode only when one is known."""
+        if self.pitch is None:
+            return None
         pitch_name = PITCH_NAMES[self.pitch]
         return pitch_name if self.mode is None else f"{pitch_name} {self.mode}"
 
     @property
-    def detected_name(self) -> str:
+    def detected_name(self) -> str | None:
+        if self.detected_pitch is None:
+            return None
         return PITCH_NAMES[self.detected_pitch]
 
 
@@ -660,10 +688,13 @@ def detect_key_with_hint(
     its relative        label_relative   found a key sharing all seven notes
     neither             label_only       could not corroborate the label
     no label at all     detected         ``pitch`` is a measurement
+    nothing heard       label_only, or   ``detected_pitch`` is None; ``pitch``
+                        detected         is the label's, or None without one
     ==================  ===============  ======================================
 
-    Only the last row returns a pitch that was MEASURED; the rest return one
-    that was READ. Callers must not describe a label-sourced key as detected.
+    Only the "no label" row returns a pitch that was MEASURED. The labelled
+    rows return one that was READ, and nothing heard without a label returns
+    none. Callers must not describe a label-sourced key as detected.
     """
     chroma = compute_chroma(y, sr=sr)
     energy = np.sum(chroma, axis=1)
@@ -675,8 +706,8 @@ def detect_key_with_hint(
     # all there is, and it must not be reported as corroborated.
     if float(energy.max()) < 1e-10:
         if label is not None:
-            return KeyResult(label.pitch, label.mode, 0.0, SOURCE_LABEL_ONLY, 0)
-        return KeyResult(0, None, 0.0, SOURCE_DETECTED, 0)
+            return KeyResult(label.pitch, label.mode, 0.0, SOURCE_LABEL_ONLY, None)
+        return KeyResult(None, None, 0.0, SOURCE_DETECTED, None)
 
     detected = int(np.argmax(energy))
 

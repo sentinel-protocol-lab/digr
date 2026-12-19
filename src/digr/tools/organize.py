@@ -12,12 +12,14 @@ from typing import NamedTuple, Union
 
 from ._listing import code_line
 from ._query import (
+    ANALYSIS_SECONDS,
     SOURCE_DETECTED,
     UNREADABLE_AIFF_CODEC_REASON,
     extract_bpm_from_filename,
     file_tokens,
     is_ableton_compressed_aiff,
     match_query,
+    nothing_heard,
     parse_query,
 )
 from ._rename_log import (
@@ -1070,7 +1072,9 @@ async def rename_with_metadata(
                 # decode error into the preview.
                 already.append(f"BPM/key not available — {UNREADABLE_AIFF_CODEC_REASON}")
             elif needs_audio:
-                y, sr = audio_engine.load_audio(str(src), duration=30)
+                y, sr = audio_engine.load_audio(str(src), duration=ANALYSIS_SECONDS)
+                # Less than the limit loaded means that was all of it.
+                whole_file = audio_engine.get_duration(y, sr) < ANALYSIS_SECONDS
 
                 if include_bpm:
                     tempo_result = audio_engine.detect_tempo_with_hint(
@@ -1080,18 +1084,25 @@ async def rename_with_metadata(
                     if tempo > 0:
                         # Compare as whole numbers: a stem saying "112" and a
                         # result of 112.0 are the same statement.
-                        existing_bpm = extract_bpm_from_filename(stem)
+                        existing_bpm = extract_bpm_from_filename(src.name)
                         if existing_bpm is not None and round(existing_bpm) == round(tempo):
                             already.append(f"{tempo:.0f}bpm already labelled")
                         else:
                             parts.append(f"{tempo:.0f}bpm")
                             # A label-sourced tempo normally dedups above,
-                            # since the label came off this same stem. If one
+                            # since the label came off this same name. If one
                             # reaches here the stem said it in a form the
                             # dedup could not match, so the preview has to say
                             # the number was read rather than measured.
                             if tempo_result.source != SOURCE_DETECTED:
                                 already.append("from the filename, not measured")
+                    else:
+                        labelled = extract_bpm_from_filename(src.name)
+                        if labelled is not None:
+                            already.append(f"{labelled:.0f}bpm already labelled")
+                        else:
+                            reason = nothing_heard("rhythm heard", whole_file)
+                            already.append(f"no BPM: {reason}")
 
                 if include_key:
                     key_result = audio_engine.detect_key_with_hint(
@@ -1107,7 +1118,10 @@ async def rename_with_metadata(
                     # beside the producer's own answer as though both were
                     # findings. Enharmonics normalise, so a stem ending "D#m"
                     # counts as already stating what would append as "Ds".
-                    if key_result.source != SOURCE_DETECTED:
+                    if key_result.pitch is None:
+                        reason = nothing_heard("pitched sound", whole_file)
+                        already.append(f"no key: {reason}")
+                    elif key_result.source != SOURCE_DETECTED:
                         already.append(
                             f"{key_names[key_result.pitch]} already labelled"
                         )

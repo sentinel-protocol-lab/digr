@@ -177,6 +177,10 @@ def weak_expansions(token: str) -> frozenset[str]:
 BPM_MIN = 40.0
 BPM_MAX = 300.0
 
+# The lowest BPM a filename label is believed at: where the detector's own
+# search starts, so any tempo it can measure can also be stated in a name.
+BPM_LABEL_MIN = 30.0
+
 # How far a detected tempo may drift from a filename/folder label before it is
 # shown as a disagreement rather than a confirmation -- matches
 # detect_tempo_with_hint's own harmonic tolerance. Lives here, not in
@@ -186,11 +190,12 @@ BPM_LABEL_TOLERANCE = 0.08
 
 # A leading bare number with no "bpm" token attached (extract_bpm_from_filename
 # Pattern 3, e.g. "120-GitterBreak") is read as a tempo only above this floor.
-# Deliberately stricter than BPM_MIN: an EXPLICIT "45bpm" is unambiguous even
-# though 45 is a rare tempo, but a bare leading "45" is far more often a
+# Deliberately stricter than BPM_LABEL_MIN: an EXPLICIT "45bpm" is unambiguous
+# even though 45 is a rare tempo, but a bare leading "45" is far more often a
 # catalogue or track index than a tempo -- indices in that range are common,
 # genuine sub-60 tempos in this kind of library are not. Not the same question
-# BPM_MIN answers (is a stated value plausible at all), so not merged with it.
+# BPM_LABEL_MIN answers (is a stated value plausible at all), so not merged
+# with it.
 _LEADING_NUMBER_BPM_MIN = 60.0
 
 # A loop is conventionally at least one whole 4/4 bar; below that fraction of
@@ -327,12 +332,28 @@ _BPM_AFTER_RE = re.compile(r"(?<!\d)(\d{2,3})\s*[-_]?\s*bpm")
 _BPM_BEFORE_RE = re.compile(r"bpm\s*[-_]?\s*(\d{2,3})(?!\d)")
 
 
+# How much of a file analyze_sample and rename read before judging it.
+ANALYSIS_SECONDS = 30
+
+
+def nothing_heard(what: str, whole_file: bool) -> str:
+    """Why there is no measurement, e.g. "no pitched sound in the file".
+
+    Only the first ANALYSIS_SECONDS of a file are analysed, so silence there
+    says nothing about the rest of a longer one.
+    """
+    if whole_file:
+        return f"no {what} in the file"
+    return f"no {what} in the first {ANALYSIS_SECONDS} seconds, which is all Digr reads"
+
+
 def extract_bpm_from_filename(filename: str) -> float | None:
     """Extract BPM value from a filename if present.
 
     Matches patterns like "170 bpm", "117BPM", "170_bpm", "bpm_170",
     "BPM 117", and leading-number formats like "120-BreakName".
-    Returns None if no BPM pattern is found.
+    Returns None if no BPM pattern is found. A number outside
+    BPM_LABEL_MIN..BPM_MAX is not a tempo, so it is passed over.
 
     Lives here rather than in ``_audio_analysis`` (which imports it back for
     its own caller) because it is pure stdlib and the FREE search path needs
@@ -347,12 +368,12 @@ def extract_bpm_from_filename(filename: str) -> float | None:
 
     # Pattern 1: number followed by "bpm" (with optional separator)
     match = re.search(r'(\d{2,3})\s*[-_]?\s*bpm', name, re.IGNORECASE)
-    if match:
+    if match and BPM_LABEL_MIN <= float(match.group(1)) <= BPM_MAX:
         return float(match.group(1))
 
     # Pattern 2: "bpm" followed by number
     match = re.search(r'bpm\s*[-_]?\s*(\d{2,3})', name, re.IGNORECASE)
-    if match:
+    if match and BPM_LABEL_MIN <= float(match.group(1)) <= BPM_MAX:
         return float(match.group(1))
 
     # Pattern 3: leading number followed by separator then text

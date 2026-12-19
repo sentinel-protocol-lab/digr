@@ -514,11 +514,12 @@ class TestFormatBpmLine:
         )
         assert line == "174 (confirmed by detection: 174.1)"
 
-    def test_silence_treated_as_one_shot_even_if_long(self):
-        """tempo == 0.0 means detect_tempo found no rhythm at all, regardless
-        of how long the file is."""
+    def test_long_silence_is_not_called_a_one_shot(self):
+        """tempo == 0.0 means no rhythm was found. In a file read for the full
+        15 seconds that says nothing about its length, so no number is shown
+        and it is not called a one-shot."""
         assert _format_bpm_line(tempo=0.0, duration=30.0, label=None) == (
-            "one-shot — no tempo"
+            "no rhythm heard in the first 15 seconds"
         )
 
     def test_label_confirmed_by_close_detection(self):

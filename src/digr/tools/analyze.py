@@ -5,13 +5,16 @@ from pathlib import Path
 import mido
 
 from ._query import (
+    ANALYSIS_SECONDS,
     SOURCE_DETECTED,
     SOURCE_LABEL_CONFIRMED,
     SOURCE_LABEL_HARMONIC,
     SOURCE_LABEL_RELATIVE,
     UNREADABLE_AIFF_CODEC_REASON,
+    extract_bpm_from_filename,
     is_ableton_compressed_aiff,
     is_one_shot_duration,
+    nothing_heard,
 )
 from ._shared import audio_warming_message, identify_library
 
@@ -77,8 +80,8 @@ async def analyze_sample(filepath: str) -> str:
         )
 
     try:
-        # Load audio file (analyze first 30 seconds for speed)
-        y, sr = audio.load_audio(str(file_path), duration=30)
+        # Load audio file (only the start is analyzed, for speed)
+        y, sr = audio.load_audio(str(file_path), duration=ANALYSIS_SECONDS)
 
         # Detect BPM (with filename hint cross-reference)
         tempo_result = audio.detect_tempo_with_hint(y, sr=sr, filename=file_path.name)
@@ -89,7 +92,7 @@ async def analyze_sample(filepath: str) -> str:
         key_result = audio.detect_key_with_hint(y, sr=sr, filename=file_path.name)
 
         #Read the file's true sample rate and duration from its header - not
-        # the analysis buffer (resampled to 22050 Hz and capped at 30s).
+        # the analysis buffer (resampled to 22050 Hz and capped at ANALYSIS_SECONDS).
         native_sr = audio.get_native_samplerate(str(file_path))
         duration = audio.get_native_duration(str(file_path)) 
         
@@ -97,7 +100,19 @@ async def analyze_sample(filepath: str) -> str:
         library_name = identify_library(file_path)
 
         result = f"Analysis of: {file_path.name}\n\n"
-        if is_one_shot_duration(duration, tempo) and tempo > 0.0:
+        if tempo == 0.0:
+            # Zero means no rhythm was measured, so it is never shown as a
+            # tempo. The name may still state one.
+            reason = nothing_heard("rhythm heard", duration <= ANALYSIS_SECONDS)
+            labelled = extract_bpm_from_filename(file_path.name)
+            if labelled is None:
+                result += f"BPM: not found ({reason})\n"
+            else:
+                result += (
+                    f"BPM: {labelled:.0f} — read from the filename, "
+                    f"not detected ({reason})\n"
+                )
+        elif is_one_shot_duration(duration, tempo) and tempo > 0.0:
             result += "BPM: N/A (sample too short for reliable tempo detection)\n"
         elif tempo_result.source == SOURCE_LABEL_CONFIRMED and tempo > 0.0:
             # The number is the filename's, but detection measured the file
@@ -126,7 +141,18 @@ async def analyze_sample(filepath: str) -> str:
             result += f"BPM: {tempo:.1f} (low confidence — weak rhythmic content)\n"
         else:
             result += f"BPM: {tempo:.1f}\n"
-        if key_result.source == SOURCE_LABEL_CONFIRMED:
+        if not key_result.heard:
+            # Checked first: a labelled file that was never heard is not one
+            # where detection disagreed.
+            reason = nothing_heard("pitched sound", duration <= ANALYSIS_SECONDS)
+            if key_result.pitch is None:
+                result += f"Key: not found ({reason})\n"
+            else:
+                result += (
+                    f"Key: {key_result.name} — read from the filename, "
+                    f"not detected ({reason})\n"
+                )
+        elif key_result.source == SOURCE_LABEL_CONFIRMED:
             result += (
                 f"Key: {key_result.name} — labelled, confirmed by detection "
                 f"({key_result.detected_name})\n"
