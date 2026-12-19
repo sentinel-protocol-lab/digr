@@ -1083,13 +1083,13 @@ async def rename_with_metadata(
                     if tempo > 0:
                         # Compare as whole numbers: a stem saying "112" and a
                         # result of 112.0 are the same statement.
-                        existing_bpm = extract_bpm_from_filename(stem)
+                        existing_bpm = extract_bpm_from_filename(src.name)
                         if existing_bpm is not None and round(existing_bpm) == round(tempo):
                             already.append(f"{tempo:.0f}bpm already labelled")
                         else:
                             parts.append(f"{tempo:.0f}bpm")
                             # A label-sourced tempo normally dedups above,
-                            # since the label came off this same stem. If one
+                            # since the label came off this same name. If one
                             # reaches here the stem said it in a form the
                             # dedup could not match, so the preview has to say
                             # the number was read rather than measured.

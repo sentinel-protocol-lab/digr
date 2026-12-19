@@ -234,3 +234,19 @@ def test_a_bpm_label_outside_the_plausible_range_is_ignored():
     assert extract_bpm_from_filename("Pad 10bpm.wav") is None
     assert extract_bpm_from_filename("Pad bpm 999.wav") is None
     assert extract_bpm_from_filename("120-loop 999bpm.wav") == 120
+
+
+@pytest.mark.asyncio
+async def test_rename_sees_a_label_after_a_dot_in_the_name(tmp_path):
+    """The ".5" of a version number is not the start of a file ending."""
+    clicks = np.zeros(8 * _SR, np.float32)
+    beat = int(_SR * 60 / 128)
+    for start in range(0, len(clicks) - 200, beat):
+        clicks[start:start + 200] = 0.8
+    path = tmp_path / "Loop v1.5 128bpm.wav"
+    sf.write(str(path), clicks, _SR)
+
+    preview = await rename_with_metadata(str(path), include_bpm=True, confirm=False)
+
+    assert "128bpm already labelled" in preview
+    assert "128bpm_128bpm" not in preview
