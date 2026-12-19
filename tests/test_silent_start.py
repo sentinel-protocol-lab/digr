@@ -303,3 +303,22 @@ async def test_tempo_search_without_a_range_does_not_call_it_a_one_shot(tmp_path
 
     assert result.count("BPM: no rhythm heard in the first 15 seconds") == 2
     assert "one-shot" not in result
+
+
+@pytest.mark.asyncio
+async def test_rename_keeps_a_label_as_slow_as_the_detector_goes(tmp_path):
+    """35 BPM is something detection can measure, so a name may state it,
+    whether or not detection then agrees."""
+    for name, bpm in (("Agrees 35bpm.wav", 35), ("Differs 35bpm.wav", 128)):
+        clicks = np.zeros(20 * _SR, np.float32)
+        beat = int(_SR * 60 / bpm)
+        for start in range(0, len(clicks) - 200, beat):
+            clicks[start:start + 200] = 0.8
+        sf.write(str(tmp_path / name), clicks, _SR)
+
+        preview = await rename_with_metadata(
+            str(tmp_path / name), include_bpm=True, confirm=False
+        )
+
+        assert "35bpm already labelled" in preview, name
+        assert "35bpm_" not in preview, name

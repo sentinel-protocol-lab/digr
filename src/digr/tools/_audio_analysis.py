@@ -20,9 +20,9 @@ from scipy.signal import resample_poly, stft as scipy_stft
 # importing the optional audio engine. Re-exported here so existing callers
 # are unaffected.
 from ._query import (
+    BPM_LABEL_MIN,
     BPM_LABEL_TOLERANCE,
     BPM_MAX,
-    BPM_MIN,
     PITCH_NAMES,
     SOURCE_DETECTED,
     SOURCE_LABEL_CONFIRMED,
@@ -35,12 +35,12 @@ from ._query import (
 )
 
 # The ACF's own candidate search range in _tempo_from_onset_env, below --
-# deliberately NOT the same constant as BPM_MIN/BPM_MAX. Those gate what a
-# human-typed label is allowed to say; this gates what the algorithm itself
+# deliberately NOT the same constant as BPM_LABEL_MIN/BPM_MAX. Those gate what
+# a human-typed label is allowed to say; this gates what the algorithm itself
 # may output from raw audio, a different question, and every tempo-accuracy
 # number this project has measured was taken against this exact range.
-# Narrowing it to BPM_MIN would be an unmeasured change to the detector, not
-# a constant cleanup.
+# Moving it would be an unmeasured change to the detector, not a constant
+# cleanup.
 _DETECTOR_MIN_BPM = 30.0
 
 # How close detection must land to a filename label before the two count as
@@ -514,9 +514,9 @@ def detect_tempo_with_hint(
         # the explicit tag — but flag low confidence since the algorithm
         # couldn't confirm it independently. hint_bpm is always
         # extract_bpm_from_filename's own output, already gated to
-        # [BPM_MIN, BPM_MAX], so this re-checks the same bound rather than a
+        # [BPM_LABEL_MIN, BPM_MAX], so this re-checks the same bound rather than a
         # separately-chosen one -- a value outside it cannot reach here.
-        if BPM_MIN <= hint_bpm <= BPM_MAX:
+        if BPM_LABEL_MIN <= hint_bpm <= BPM_MAX:
             return TempoResult(
                 hint_bpm, min(tempo_confidence, 0.25), SOURCE_LABEL_ONLY, detected
             )
@@ -528,9 +528,9 @@ def detect_tempo_with_hint(
 # Chromagram (key detection)
 # ---------------------------------------------------------------------------
 
-# Audio whose loudest moment is below -90 dB (mean square of the windowed
-# audio) cannot be heard. The summed power of a Hann-windowed spectrum reads
-# 0.75 times that mean square, hence the factor.
+# Audio whose loudest moment is below -90 dB cannot be heard. The level is the
+# mean square of the audio, weighted by the window; the summed power of a
+# Hann-windowed spectrum reads 0.75 times it, hence the factor.
 _SILENCE_FLOOR_POWER = 0.75 * 10 ** (-90 / 10)
 
 
