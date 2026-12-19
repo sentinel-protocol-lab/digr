@@ -538,10 +538,11 @@ def compute_chroma(
 
     Uses STFT with logarithmic frequency-to-chroma mapping. ``n_fft`` is
     large because of low notes: neighbouring notes in the bottom octave are
-    only 2 to 3.5 Hz apart (E1 41.2 Hz, F1 43.7 Hz), and a window can only
-    tell apart frequencies further apart than sr / n_fft -- about 1.35 Hz
-    here at sr=22050, where a 4096 window manages only about 5.4 Hz and
-    reads half of that octave as a neighbour. ``hop_length`` grows with it
+    only 1.9 to 3.5 Hz apart (E1 41.2 Hz, F1 43.7 Hz). The spectrum has a
+    frequency point every sr / n_fft -- about 1.35 Hz here at sr=22050, so a
+    low note's strongest point lands on its own pitch class. With a 4096
+    window the points are about 5.4 Hz apart, and half of that octave reads
+    as a neighbour. ``hop_length`` grows with it
     (an eighth of the window either way): four times the frequency bins in a
     quarter as many frames keeps the spectrum held in memory about the same
     size.
