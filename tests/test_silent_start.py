@@ -16,8 +16,10 @@ from digr.tools._audio_analysis import (
     detect_key_with_hint,
 )
 from digr.tools._query import MODE_MINOR, extract_bpm_from_filename
+from digr.tools._shared import set_libraries
 from digr.tools.analyze import analyze_sample
 from digr.tools.organize import rename_with_metadata
+from digr.tools.search import search_samples_by_bpm
 
 _SR = 22050
 
@@ -250,3 +252,16 @@ async def test_rename_sees_a_label_after_a_dot_in_the_name(tmp_path):
 
     assert "128bpm already labelled" in preview
     assert "128bpm_128bpm" not in preview
+
+
+@pytest.mark.asyncio
+async def test_tempo_search_does_not_call_a_long_silent_start_a_one_shot(tmp_path):
+    _write_silence(tmp_path, "Pad 128bpm.wav", 35.0)
+    set_libraries({"Silent": tmp_path})
+
+    result = await search_samples_by_bpm("pad", min_bpm=120, max_bpm=135)
+
+    assert (
+        "BPM: 128 (labelled) — no rhythm heard in the first 15 seconds"
+    ) in result
+    assert "one-shot" not in result

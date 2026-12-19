@@ -103,6 +103,10 @@ def _resolve_bpm_filter(
     return BpmTarget(max(BPM_MIN, low), min(BPM_MAX, high))
 
 
+# How much of each file tempo search reads.
+_DETECT_SECONDS = 15
+
+
 def _format_bpm_line(
     tempo: float,
     duration: float,
@@ -126,6 +130,13 @@ def _format_bpm_line(
     """
     is_one_shot = is_one_shot_duration(duration, tempo)
     if is_one_shot:
+        # A full read with no rhythm in it says nothing about the file's
+        # length: the sound may simply start later.
+        if tempo == 0 and label is not None and duration >= _DETECT_SECONDS:
+            return (
+                f"{label:.0f} (labelled) — no rhythm heard in the first "
+                f"{_DETECT_SECONDS} seconds"
+            )
         return (
             f"labelled {label:.0f} — one-shot, no tempo detected"
             if label is not None
@@ -266,7 +277,7 @@ def _decode_and_detect(audio, path: str, filename: str):
     engine may return that tag verbatim. A caller that presents such a value
     as detected would be comparing the label against itself.
     """
-    y, sr = audio.load_audio(path, duration=15)
+    y, sr = audio.load_audio(path, duration=_DETECT_SECONDS)
     duration = len(y) / sr
     result = audio.detect_tempo_with_hint(y, sr=sr, filename=filename)
     return result.tempo, duration, result.source, result.detected
