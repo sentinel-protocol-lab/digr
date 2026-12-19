@@ -531,14 +531,20 @@ def detect_tempo_with_hint(
 def compute_chroma(
     y: np.ndarray,
     sr: int = 22050,
-    n_fft: int = 4096,
-    hop_length: int = 512,
+    n_fft: int = 16384,
+    hop_length: int = 2048,
 ) -> np.ndarray:
     """Compute 12-bin chromagram (pitch class energy distribution).
 
-    Uses STFT with logarithmic frequency-to-chroma mapping. The larger
-    ``n_fft`` (4096 vs 2048 for tempo) provides ~5.4 Hz resolution at
-    sr=22050, adequate for distinguishing bass notes.
+    Uses STFT with logarithmic frequency-to-chroma mapping. ``n_fft`` is
+    large because of low notes: neighbouring notes in the bottom octave are
+    only 2 to 3.5 Hz apart (E1 41.2 Hz, F1 43.7 Hz), and a window can only
+    tell apart frequencies further apart than sr / n_fft -- about 1.35 Hz
+    here at sr=22050, where a 4096 window manages only about 5.4 Hz and
+    reads half of that octave as a neighbour. ``hop_length`` grows with it
+    (an eighth of the window either way): four times the frequency bins in a
+    quarter as many frames keeps the spectrum held in memory about the same
+    size.
 
     Returns shape (12, T) matching ``librosa.feature.chroma_cqt``.
     """

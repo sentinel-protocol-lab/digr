@@ -203,6 +203,43 @@ class TestComputeChroma:
 
 
 # ---------------------------------------------------------------------------
+# Low notes: neighbouring bass notes sit only a few Hz apart, so the pitch
+# window has to be fine enough to tell them apart.
+# ---------------------------------------------------------------------------
+
+_PITCH_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+_C1_HZ = 32.7032
+
+
+def _misread_notes(octave_base_hz: float, duration: float) -> list[str]:
+    """Each of the 12 notes from ``octave_base_hz`` up that reads as another."""
+    misread = []
+    for semitone in range(12):
+        freq = octave_base_hz * 2 ** (semitone / 12)
+        y = _make_sine(freq, sr=22050, duration=duration)
+        peak = int(np.argmax(np.sum(compute_chroma(y, sr=22050), axis=1)))
+        if peak != semitone:
+            misread.append(f"{_PITCH_NAMES[semitone]} read as {_PITCH_NAMES[peak]}")
+    return misread
+
+
+class TestComputeChromaLowNotes:
+    def test_every_note_of_octave_1(self):
+        """C1 (32.7 Hz) to B1 (61.7 Hz), the lowest octave the chroma reads."""
+        assert _misread_notes(_C1_HZ, duration=2.0) == []
+
+    def test_every_note_of_octave_2(self):
+        """C2 (65.4 Hz) to B2 (123.5 Hz)."""
+        assert _misread_notes(2 * _C1_HZ, duration=2.0) == []
+
+    def test_half_second_low_note(self):
+        """A bass hit's length: E1 (41.2 Hz), whose neighbour F1 is 2.5 Hz away."""
+        y = _make_sine(_C1_HZ * 2 ** (4 / 12), sr=22050, duration=0.5)
+        peak = int(np.argmax(np.sum(compute_chroma(y, sr=22050), axis=1)))
+        assert _PITCH_NAMES[peak] == "E"
+
+
+# ---------------------------------------------------------------------------
 # STFT on very short audio: a signal below the window size used to crash
 # outright, on both the chroma and onset-strength paths.
 # ---------------------------------------------------------------------------
