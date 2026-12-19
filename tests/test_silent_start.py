@@ -1,8 +1,8 @@
 """What Digr says when the part of a file it reads is silent.
 
 Only the first 30 seconds of a file are analysed. When that part holds no
-pitch, there is no measurement to report, and the answer must say so rather
-than show a placeholder as though it had been heard.
+pitch or no rhythm, there is no measurement to report, and the answer must say
+so rather than show a placeholder as though it had been heard.
 
 Every rename here stops at the preview.
 """
@@ -108,3 +108,52 @@ async def test_rename_adds_no_key_it_did_not_hear(tmp_path):
     assert (
         "no key: no pitched sound in the first 30 seconds, which is all Digr reads"
     ) in preview
+
+
+# ---------------------------------------------------------------------------
+# Tempo
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_analyze_says_why_there_is_no_bpm(tmp_path):
+    path = _write_late_tone(tmp_path, "Pad.wav")
+
+    result = await analyze_sample(str(path))
+
+    assert (
+        "BPM: not found (no rhythm heard in the first 30 seconds, "
+        "which is all Digr reads)"
+    ) in result
+    assert "BPM: 0.0" not in result
+
+
+@pytest.mark.asyncio
+async def test_analyze_gives_the_labelled_bpm_when_it_heard_no_rhythm(tmp_path):
+    path = _write_late_tone(tmp_path, "Pad_128bpm.wav")
+
+    result = await analyze_sample(str(path))
+
+    assert (
+        "BPM: 128 — read from the filename, not detected "
+        "(no rhythm heard in the first 30 seconds, which is all Digr reads)"
+    ) in result
+
+
+@pytest.mark.asyncio
+async def test_rename_says_why_it_adds_no_bpm(tmp_path):
+    path = _write_late_tone(tmp_path, "Pad.wav")
+
+    preview = await rename_with_metadata(str(path), include_bpm=True, confirm=False)
+
+    assert (
+        "no BPM: no rhythm heard in the first 30 seconds, which is all Digr reads"
+    ) in preview
+
+
+@pytest.mark.asyncio
+async def test_rename_sees_the_bpm_label_when_it_heard_no_rhythm(tmp_path):
+    path = _write_late_tone(tmp_path, "Pad_128bpm.wav")
+
+    preview = await rename_with_metadata(str(path), include_bpm=True, confirm=False)
+
+    assert "128bpm already labelled" in preview

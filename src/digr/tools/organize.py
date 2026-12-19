@@ -1072,6 +1072,8 @@ async def rename_with_metadata(
                 already.append(f"BPM/key not available — {UNREADABLE_AIFF_CODEC_REASON}")
             elif needs_audio:
                 y, sr = audio_engine.load_audio(str(src), duration=30)
+                # Less than 30 seconds loaded means that was all of it.
+                whole_file = audio_engine.get_duration(y, sr) < 30
 
                 if include_bpm:
                     tempo_result = audio_engine.detect_tempo_with_hint(
@@ -1093,6 +1095,13 @@ async def rename_with_metadata(
                             # the number was read rather than measured.
                             if tempo_result.source != SOURCE_DETECTED:
                                 already.append("from the filename, not measured")
+                    else:
+                        labelled = extract_bpm_from_filename(src.name)
+                        if labelled is not None:
+                            already.append(f"{labelled:.0f}bpm already labelled")
+                        else:
+                            reason = nothing_heard("rhythm heard", whole_file)
+                            already.append(f"no BPM: {reason}")
 
                 if include_key:
                     key_result = audio_engine.detect_key_with_hint(
@@ -1109,8 +1118,6 @@ async def rename_with_metadata(
                     # findings. Enharmonics normalise, so a stem ending "D#m"
                     # counts as already stating what would append as "Ds".
                     if key_result.pitch is None:
-                        # Less than 30 seconds loaded means that was all of it.
-                        whole_file = audio_engine.get_duration(y, sr) < 30
                         reason = nothing_heard("pitched sound", whole_file)
                         already.append(f"no key: {reason}")
                     elif key_result.source != SOURCE_DETECTED:

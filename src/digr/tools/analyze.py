@@ -10,6 +10,7 @@ from ._query import (
     SOURCE_LABEL_HARMONIC,
     SOURCE_LABEL_RELATIVE,
     UNREADABLE_AIFF_CODEC_REASON,
+    extract_bpm_from_filename,
     is_ableton_compressed_aiff,
     is_one_shot_duration,
     nothing_heard,
@@ -98,7 +99,19 @@ async def analyze_sample(filepath: str) -> str:
         library_name = identify_library(file_path)
 
         result = f"Analysis of: {file_path.name}\n\n"
-        if is_one_shot_duration(duration, tempo) and tempo > 0.0:
+        if tempo == 0.0:
+            # Zero means no rhythm was measured, so it is never shown as a
+            # tempo. The name may still state one.
+            reason = nothing_heard("rhythm heard", duration <= 30)
+            labelled = extract_bpm_from_filename(file_path.name)
+            if labelled is None:
+                result += f"BPM: not found ({reason})\n"
+            else:
+                result += (
+                    f"BPM: {labelled:.0f} — read from the filename, "
+                    f"not detected ({reason})\n"
+                )
+        elif is_one_shot_duration(duration, tempo) and tempo > 0.0:
             result += "BPM: N/A (sample too short for reliable tempo detection)\n"
         elif tempo_result.source == SOURCE_LABEL_CONFIRMED and tempo > 0.0:
             # The number is the filename's, but detection measured the file
