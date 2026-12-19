@@ -132,11 +132,9 @@ def _format_bpm_line(
     if is_one_shot:
         # A full read with no rhythm in it says nothing about the file's
         # length: the sound may simply start later.
-        if tempo == 0 and label is not None and duration >= _DETECT_SECONDS:
-            return (
-                f"{label:.0f} (labelled) — no rhythm heard in the first "
-                f"{_DETECT_SECONDS} seconds"
-            )
+        if tempo == 0 and duration >= _DETECT_SECONDS:
+            silent = f"no rhythm heard in the first {_DETECT_SECONDS} seconds"
+            return silent if label is None else f"{label:.0f} (labelled) — {silent}"
         return (
             f"labelled {label:.0f} — one-shot, no tempo detected"
             if label is not None

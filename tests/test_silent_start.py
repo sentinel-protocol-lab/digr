@@ -290,3 +290,16 @@ async def test_analyze_gives_no_bpm_for_a_short_silent_file(tmp_path):
     result = await analyze_sample(str(path))
 
     assert "BPM: not found (no rhythm heard in the file)" in result
+
+
+@pytest.mark.asyncio
+async def test_tempo_search_without_a_range_does_not_call_it_a_one_shot(tmp_path):
+    """No range means no label is passed to the line, for any file."""
+    _write_silence(tmp_path, "Pad 128bpm.wav", 35.0)
+    _write_silence(tmp_path, "Pad plain.wav", 35.0)
+    set_libraries({"Silent": tmp_path})
+
+    result = await search_samples_by_bpm("pad")
+
+    assert result.count("BPM: no rhythm heard in the first 15 seconds") == 2
+    assert "one-shot" not in result
