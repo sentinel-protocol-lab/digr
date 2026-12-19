@@ -12,6 +12,7 @@ from typing import NamedTuple, Union
 
 from ._listing import code_line
 from ._query import (
+    ANALYSIS_SECONDS,
     SOURCE_DETECTED,
     UNREADABLE_AIFF_CODEC_REASON,
     extract_bpm_from_filename,
@@ -1071,9 +1072,9 @@ async def rename_with_metadata(
                 # decode error into the preview.
                 already.append(f"BPM/key not available — {UNREADABLE_AIFF_CODEC_REASON}")
             elif needs_audio:
-                y, sr = audio_engine.load_audio(str(src), duration=30)
-                # Less than 30 seconds loaded means that was all of it.
-                whole_file = audio_engine.get_duration(y, sr) < 30
+                y, sr = audio_engine.load_audio(str(src), duration=ANALYSIS_SECONDS)
+                # Less than the limit loaded means that was all of it.
+                whole_file = audio_engine.get_duration(y, sr) < ANALYSIS_SECONDS
 
                 if include_bpm:
                     tempo_result = audio_engine.detect_tempo_with_hint(

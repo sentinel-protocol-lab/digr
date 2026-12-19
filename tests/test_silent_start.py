@@ -265,3 +265,28 @@ async def test_tempo_search_does_not_call_a_long_silent_start_a_one_shot(tmp_pat
         "BPM: 128 (labelled) — no rhythm heard in the first 15 seconds"
     ) in result
     assert "one-shot" not in result
+
+
+# ---------------------------------------------------------------------------
+# A file shorter than the read limit
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_rename_of_a_short_silent_file_speaks_of_the_whole_file(tmp_path):
+    path = _write_silence(tmp_path, "Pad.wav", 2.0)
+
+    preview = await rename_with_metadata(
+        str(path), include_bpm=True, include_key=True, confirm=False
+    )
+
+    assert "no BPM: no rhythm heard in the file" in preview
+    assert "no key: no pitched sound in the file" in preview
+
+
+@pytest.mark.asyncio
+async def test_analyze_gives_no_bpm_for_a_short_silent_file(tmp_path):
+    path = _write_silence(tmp_path, "Pad.wav", 2.0)
+
+    result = await analyze_sample(str(path))
+
+    assert "BPM: not found (no rhythm heard in the file)" in result
