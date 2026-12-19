@@ -615,9 +615,13 @@ class KeyResult(NamedTuple):
     compares pitch-class energy and has no way to tell A minor from C major,
     so claiming either would be inventing the half of the answer it cannot
     compute. A filename that says "Am" is the only source of a mode here.
+
+    Audio with no pitch in it measures nothing: ``detected_pitch`` is None,
+    and ``pitch`` is None too unless a label supplies one. No note number can
+    stand for "nothing", since 0 is C.
     """
 
-    pitch: int
+    pitch: int | None
     mode: str | None
     confidence: float
     source: str
@@ -625,16 +629,25 @@ class KeyResult(NamedTuple):
     # to ``pitch`` when ``source`` is detected; when it is not, this is the
     # only way a caller can say WHAT detection found rather than merely that
     # it disagreed.
-    detected_pitch: int
+    detected_pitch: int | None
 
     @property
-    def name(self) -> str:
+    def heard(self) -> bool:
+        """Whether the audio had any pitch to measure."""
+        return self.detected_pitch is not None
+
+    @property
+    def name(self) -> str | None:
         """The key as written, with the mode only when one is known."""
+        if self.pitch is None:
+            return None
         pitch_name = PITCH_NAMES[self.pitch]
         return pitch_name if self.mode is None else f"{pitch_name} {self.mode}"
 
     @property
-    def detected_name(self) -> str:
+    def detected_name(self) -> str | None:
+        if self.detected_pitch is None:
+            return None
         return PITCH_NAMES[self.detected_pitch]
 
 
@@ -660,10 +673,13 @@ def detect_key_with_hint(
     its relative        label_relative   found a key sharing all seven notes
     neither             label_only       could not corroborate the label
     no label at all     detected         ``pitch`` is a measurement
+    nothing heard       label_only, or   ``detected_pitch`` is None; ``pitch``
+                        detected         is the label's, or None without one
     ==================  ===============  ======================================
 
-    Only the last row returns a pitch that was MEASURED; the rest return one
-    that was READ. Callers must not describe a label-sourced key as detected.
+    Only the "no label" row returns a pitch that was MEASURED. The labelled
+    rows return one that was READ, and nothing heard without a label returns
+    none. Callers must not describe a label-sourced key as detected.
     """
     chroma = compute_chroma(y, sr=sr)
     energy = np.sum(chroma, axis=1)
@@ -675,8 +691,8 @@ def detect_key_with_hint(
     # all there is, and it must not be reported as corroborated.
     if float(energy.max()) < 1e-10:
         if label is not None:
-            return KeyResult(label.pitch, label.mode, 0.0, SOURCE_LABEL_ONLY, 0)
-        return KeyResult(0, None, 0.0, SOURCE_DETECTED, 0)
+            return KeyResult(label.pitch, label.mode, 0.0, SOURCE_LABEL_ONLY, None)
+        return KeyResult(None, None, 0.0, SOURCE_DETECTED, None)
 
     detected = int(np.argmax(energy))
 

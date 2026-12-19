@@ -327,6 +327,17 @@ _BPM_AFTER_RE = re.compile(r"(?<!\d)(\d{2,3})\s*[-_]?\s*bpm")
 _BPM_BEFORE_RE = re.compile(r"bpm\s*[-_]?\s*(\d{2,3})(?!\d)")
 
 
+def nothing_heard(what: str, whole_file: bool) -> str:
+    """Why there is no measurement, e.g. "no pitched sound in the file".
+
+    Only the first 30 seconds of a file are analysed, so silence there says
+    nothing about the rest of a longer one.
+    """
+    if whole_file:
+        return f"no {what} in the file"
+    return f"no {what} in the first 30 seconds, which is all Digr reads"
+
+
 def extract_bpm_from_filename(filename: str) -> float | None:
     """Extract BPM value from a filename if present.
 

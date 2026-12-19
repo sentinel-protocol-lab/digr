@@ -12,6 +12,7 @@ from ._query import (
     UNREADABLE_AIFF_CODEC_REASON,
     is_ableton_compressed_aiff,
     is_one_shot_duration,
+    nothing_heard,
 )
 from ._shared import audio_warming_message, identify_library
 
@@ -126,7 +127,18 @@ async def analyze_sample(filepath: str) -> str:
             result += f"BPM: {tempo:.1f} (low confidence — weak rhythmic content)\n"
         else:
             result += f"BPM: {tempo:.1f}\n"
-        if key_result.source == SOURCE_LABEL_CONFIRMED:
+        if not key_result.heard:
+            # Checked first: a labelled file that was never heard is not one
+            # where detection disagreed.
+            reason = nothing_heard("pitched sound", duration <= 30)
+            if key_result.pitch is None:
+                result += f"Key: not found ({reason})\n"
+            else:
+                result += (
+                    f"Key: {key_result.name} — read from the filename, "
+                    f"not detected ({reason})\n"
+                )
+        elif key_result.source == SOURCE_LABEL_CONFIRMED:
             result += (
                 f"Key: {key_result.name} — labelled, confirmed by detection "
                 f"({key_result.detected_name})\n"

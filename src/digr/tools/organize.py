@@ -18,6 +18,7 @@ from ._query import (
     file_tokens,
     is_ableton_compressed_aiff,
     match_query,
+    nothing_heard,
     parse_query,
 )
 from ._rename_log import (
@@ -1107,7 +1108,12 @@ async def rename_with_metadata(
                     # beside the producer's own answer as though both were
                     # findings. Enharmonics normalise, so a stem ending "D#m"
                     # counts as already stating what would append as "Ds".
-                    if key_result.source != SOURCE_DETECTED:
+                    if key_result.pitch is None:
+                        # Less than 30 seconds loaded means that was all of it.
+                        whole_file = audio_engine.get_duration(y, sr) < 30
+                        reason = nothing_heard("pitched sound", whole_file)
+                        already.append(f"no key: {reason}")
+                    elif key_result.source != SOURCE_DETECTED:
                         already.append(
                             f"{key_names[key_result.pitch]} already labelled"
                         )
