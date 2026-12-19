@@ -15,7 +15,7 @@ from digr.tools._audio_analysis import (
     SOURCE_LABEL_ONLY,
     detect_key_with_hint,
 )
-from digr.tools._query import MODE_MINOR
+from digr.tools._query import MODE_MINOR, extract_bpm_from_filename
 from digr.tools.analyze import analyze_sample
 from digr.tools.organize import rename_with_metadata
 
@@ -221,3 +221,16 @@ def test_a_very_quiet_tone_is_still_read():
 
     assert result.heard
     assert result.detected_name == "A"
+
+
+# ---------------------------------------------------------------------------
+# BPM labels
+# ---------------------------------------------------------------------------
+
+def test_a_bpm_label_outside_the_plausible_range_is_ignored():
+    """A label is shown as the answer when nothing is heard, so a number that
+    cannot be a tempo must not count as one."""
+    assert extract_bpm_from_filename("Pad 500bpm.wav") is None
+    assert extract_bpm_from_filename("Pad 10bpm.wav") is None
+    assert extract_bpm_from_filename("Pad bpm 999.wav") is None
+    assert extract_bpm_from_filename("120-loop 999bpm.wav") == 120

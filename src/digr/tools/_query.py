@@ -343,7 +343,8 @@ def extract_bpm_from_filename(filename: str) -> float | None:
 
     Matches patterns like "170 bpm", "117BPM", "170_bpm", "bpm_170",
     "BPM 117", and leading-number formats like "120-BreakName".
-    Returns None if no BPM pattern is found.
+    Returns None if no BPM pattern is found. A number outside
+    BPM_MIN..BPM_MAX is not a tempo, so it is passed over.
 
     Lives here rather than in ``_audio_analysis`` (which imports it back for
     its own caller) because it is pure stdlib and the FREE search path needs
@@ -358,12 +359,12 @@ def extract_bpm_from_filename(filename: str) -> float | None:
 
     # Pattern 1: number followed by "bpm" (with optional separator)
     match = re.search(r'(\d{2,3})\s*[-_]?\s*bpm', name, re.IGNORECASE)
-    if match:
+    if match and BPM_MIN <= float(match.group(1)) <= BPM_MAX:
         return float(match.group(1))
 
     # Pattern 2: "bpm" followed by number
     match = re.search(r'bpm\s*[-_]?\s*(\d{2,3})', name, re.IGNORECASE)
-    if match:
+    if match and BPM_MIN <= float(match.group(1)) <= BPM_MAX:
         return float(match.group(1))
 
     # Pattern 3: leading number followed by separator then text
