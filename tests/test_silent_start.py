@@ -157,3 +157,67 @@ async def test_rename_sees_the_bpm_label_when_it_heard_no_rhythm(tmp_path):
     preview = await rename_with_metadata(str(path), include_bpm=True, confirm=False)
 
     assert "128bpm already labelled" in preview
+
+
+# ---------------------------------------------------------------------------
+# Inaudible audio
+# ---------------------------------------------------------------------------
+
+def _hiss(level: float, seconds: float):
+    """Made-up noise whose loudness is set by ``level``. At 1.5e-5 it sits
+    about 96 dB below full scale."""
+    noise = np.random.default_rng(0).standard_normal(int(seconds * _SR))
+    return (level * noise).astype(np.float32)
+
+
+def _write_late_silence_after_hiss(directory, name: str):
+    """31 seconds of inaudible noise, then silence. Saved as 32-bit float:
+    16-bit would round noise this quiet away to nothing."""
+    path = directory / name
+    audio = np.concatenate([_hiss(1.5e-5, 31.0), np.zeros(4 * _SR, np.float32)])
+    sf.write(str(path), audio, _SR, subtype="FLOAT")
+    return path
+
+
+@pytest.mark.parametrize("level", [1e-8, 1e-6, 1.5e-5])
+def test_inaudible_noise_has_no_key(level):
+    result = detect_key_with_hint(_hiss(level, 2.0), sr=_SR, filename="Pad.wav")
+
+    assert result.pitch is None
+    assert not result.heard
+
+
+@pytest.mark.asyncio
+async def test_analyze_gives_no_key_for_inaudible_noise(tmp_path):
+    path = _write_late_silence_after_hiss(tmp_path, "Pad.wav")
+
+    result = await analyze_sample(str(path))
+
+    assert (
+        "Key: not found (no pitched sound in the first 30 seconds, "
+        "which is all Digr reads)"
+    ) in result
+
+
+@pytest.mark.asyncio
+async def test_rename_adds_no_key_for_inaudible_noise(tmp_path):
+    path = _write_late_silence_after_hiss(tmp_path, "Pad.wav")
+
+    preview = await rename_with_metadata(str(path), include_key=True, confirm=False)
+
+    assert "Pad_E.wav" not in preview
+    assert (
+        "no key: no pitched sound in the first 30 seconds, which is all Digr reads"
+    ) in preview
+
+
+def test_a_very_quiet_tone_is_still_read():
+    """60 dB below full scale is faint but audible, so it must still count."""
+    t = np.linspace(0, 2.0, 2 * _SR, endpoint=False)
+    amplitude = np.sqrt(2.0) * 1e-3
+    tone = (amplitude * np.sin(2 * np.pi * 440.0 * t)).astype(np.float32)
+
+    result = detect_key_with_hint(tone, sr=_SR, filename="Pad.wav")
+
+    assert result.heard
+    assert result.detected_name == "A"

@@ -528,6 +528,12 @@ def detect_tempo_with_hint(
 # Chromagram (key detection)
 # ---------------------------------------------------------------------------
 
+# Audio whose loudest moment is below -90 dB (mean square of the windowed
+# audio) cannot be heard. The summed power of a Hann-windowed spectrum reads
+# 0.75 times that mean square, hence the factor.
+_SILENCE_FLOOR_POWER = 0.75 * 10 ** (-90 / 10)
+
+
 def compute_chroma(
     y: np.ndarray,
     sr: int = 22050,
@@ -547,6 +553,10 @@ def compute_chroma(
     quarter as many frames keeps the spectrum held in memory about the same
     size.
 
+    Audio with no moment louder than -90 dB comes back as all zeros. The test
+    is on the loudest moment, not on each one: audio with anything audible in
+    it is read whole, quiet passages included.
+
     Returns shape (12, T) matching ``librosa.feature.chroma_cqt``.
     """
     # Compute STFT power spectrum
@@ -559,6 +569,11 @@ def compute_chroma(
         window="hann",
     )
     power = np.abs(Zxx) ** 2
+
+    # Normalising each frame below would blow inaudible noise up to the same
+    # size as music, so it is cleared here first.
+    if float(power.sum(axis=0).max()) < _SILENCE_FLOOR_POWER:
+        power = np.zeros_like(power)
 
     # Build chroma filterbank: map each FFT bin to its pitch class
     n_bins = len(f)
