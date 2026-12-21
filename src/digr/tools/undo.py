@@ -113,10 +113,10 @@ async def undo_change(
     """Undo a recent move or rename, putting files back under their old names and folders.
 
     The first call returns a PREVIEW: the recent changes, numbered from 1 (the newest),
-    and what undoing the chosen one would do. change picks one from that list. Show the
-    preview to the user. Once they say yes, call again with the same change, confirm=true
-    and the preview_code it printed. Without that code, or if anything changed since,
-    nothing is undone and a new preview comes back.
+    and what undoing the chosen one would do. change picks one from that list. Get the
+    user's yes the way the preview asks, then call again with the same change, confirm=true
+    and the preview_code it printed. Without them, or if anything changed since, nothing is
+    undone and a new preview comes back.
     An older change cannot be undone while a newer one still touches the same files; the
     preview says which to undo first. Nothing is ever replaced: a file whose old name is
     taken is skipped and kept for a later try. Copies are not recorded, so they cannot

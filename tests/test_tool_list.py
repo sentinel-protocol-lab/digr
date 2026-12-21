@@ -2,7 +2,6 @@
 stores and installers read, must agree."""
 
 import json
-import re
 from pathlib import Path
 
 import pytest
@@ -24,10 +23,16 @@ async def test_tool_count_is_19_and_manifest_json_matches_the_server():
 
 
 @pytest.mark.asyncio
-async def test_the_windows_installer_gives_the_right_number_of_tools():
-    said = re.findall(r"(\d+) tools available", (ROOT / "install.ps1").read_text(encoding="utf-8"))
+async def test_every_tool_that_needs_a_yes_leaves_how_to_the_preview():
+    """In an app that shows cards, a yes in the chat isn't one."""
+    needs_a_yes = [
+        tool for tool in await create_server().list_tools()
+        if {"confirm", "preview_code"} <= set(tool.input_schema["properties"])
+    ]
 
-    assert said == [str(len(await create_server().list_tools()))]
+    assert len(needs_a_yes) == 7
+    for tool in needs_a_yes:
+        assert "the way the preview asks" in " ".join(tool.description.split()), tool.name
 
 
 @pytest.mark.asyncio

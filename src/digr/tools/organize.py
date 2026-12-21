@@ -635,8 +635,8 @@ async def collect_samples(
 
     destination must be a full folder path, or start with ~ for the home folder.
     First call returns a PREVIEW. Call again with confirm=true to execute.
-    A move also needs the preview_code its preview printed: show the user the preview and
-    get their yes first. Without that code, or if anything changed since, nothing is moved.
+    A move also needs the preview_code its preview printed, and the user's yes, given the
+    way the preview asks. Without them, or if anything changed since, nothing is moved.
     To take only some of the files in the preview, use collect_search_results with
     their numbers and the search code the preview prints.
     new_names: optional JSON object from a file's full path to the name it should get
@@ -729,8 +729,8 @@ async def copy_samples(
 
     destination must be a full folder path, or start with ~ for the home folder.
     First call returns a PREVIEW. Call again with confirm=true to execute.
-    A move also needs the preview_code its preview printed: show the user the preview and
-    get their yes first. Without that code, or if anything changed since, nothing is moved.
+    A move also needs the preview_code its preview printed, and the user's yes, given the
+    way the preview asks. Without them, or if anything changed since, nothing is moved.
     Accepts filepaths as a JSON array of strings.
     new_names: optional JSON object from a file's full path to the name it should get
     (a name without an extension keeps the file's own). leave_out: optional list of full
@@ -847,8 +847,8 @@ async def collect_search_results(
     nothing is copied, because the numbers could belong to another chat's search.
     destination must be a full folder path, or start with ~ for the home folder.
     First call returns a PREVIEW. Call again with confirm=true to execute.
-    A move also needs the preview_code its preview printed: show the user the preview and
-    get their yes first. Without that code, or if anything changed since, nothing is moved.
+    A move also needs the preview_code its preview printed, and the user's yes, given the
+    way the preview asks. Without them, or if anything changed since, nothing is moved.
     new_names: optional JSON object from a result number or full path to the name it should get
     (a name without an extension keeps the file's own). leave_out: optional list of result numbers or full
     paths to leave out. A name asked for that is taken is refused, never numbered.
@@ -996,9 +996,9 @@ async def rename_with_metadata(
 ) -> str:
     """Rename audio samples by adding a prefix and/or appending detected BPM and musical key.
 
-    First call returns a PREVIEW of old -> new names. Show it to the user. Once they say yes,
-    call again with confirm=true and the preview_code it printed. Without that code, or if
-    anything changed since, nothing is renamed and a new preview comes back.
+    First call returns a PREVIEW of old -> new names. Get the user's yes the way the preview
+    asks, then call again with confirm=true and the preview_code it printed. Without them, or
+    if anything changed since, nothing is renamed and a new preview comes back.
     Prefix-only renaming needs no audio analysis. BPM/key detection requires the [audio] extras.
     A file is never renamed onto a name that is already taken: it is skipped and listed.
     Every rename can be undone with undo_change.
@@ -1291,8 +1291,8 @@ async def sort_samples(
     destination must be a full folder path, or start with ~ for the home folder.
     Default categories: Kicks, Snares, Claps, HiHats, Percussion, Bass, FX, Loops, Other.
     First call returns a PREVIEW. Call again with confirm=true to execute.
-    A move also needs the preview_code its preview printed: show the user the preview and
-    get their yes first. Without that code, or if anything changed since, nothing is moved.
+    A move also needs the preview_code its preview printed, and the user's yes, given the
+    way the preview asks. Without them, or if anything changed since, nothing is moved.
     new_names: optional JSON object from a file's full path to the name it should get
     (a name without an extension keeps the file's own). leave_out: optional list of full
     paths to leave out. A name asked for that is taken is refused, never numbered.

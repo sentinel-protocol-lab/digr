@@ -429,7 +429,7 @@ async def move_folder(
     gives it a new name. With a destination only, it keeps its name; with new_name only,
     it is renamed where it is.
     The first call returns a PREVIEW: what is inside (counted and listed), where it goes,
-    and the preview_code. Show it to the user. Only after they say yes, call again with
+    and the preview_code. Get the user's yes the way the preview asks, then call again with
     the same arguments, confirm=true and that preview_code. If anything inside changed
     since the preview, nothing moves and a new preview comes back.
     Never moved: a library, Digr's settings folder, the Mac's ~/Library or Windows'
