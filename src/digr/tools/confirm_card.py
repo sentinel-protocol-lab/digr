@@ -19,10 +19,11 @@ CARD = "ui://digr/confirm.html"
 
 
 class ConfirmCard(Apps):
-    """The card's tools and page, and a note of what each tool call printed."""
+    """The card's tools and page, and a note on each tool call: whether its app
+    shows cards, and what the call printed."""
 
     async def intercept_tool_call(self, params, ctx, call_next):
-        call = _shared.ToolCall()
+        call = _shared.ToolCall(shows_cards=client_supports_apps(ctx))
         token = _shared.current_call.set(call)
         try:
             result = await call_next(ctx)

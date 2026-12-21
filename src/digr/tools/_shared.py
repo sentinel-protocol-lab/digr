@@ -101,7 +101,13 @@ _previews: dict[str, Preview] = {}
 class ToolCall:
     """What Digr knows about the tool call it is answering."""
 
+    # Whether the app said, when it connected, that it shows cards.
+    shows_cards: bool = False
     preview_code: str = ""
+    # The preview this call may not go ahead with yet, and whether the user
+    # turned it down on its card.
+    held_back: str = ""
+    turned_down: bool = False
     for_assistant: list[str] = field(default_factory=list)
 
 
@@ -371,11 +377,19 @@ def save_preview(
 
     ``button`` and ``other`` are what the card's two buttons say.
     """
+    call = current_call.get()
+    preview = Preview(*_as_shown(action, changes, contents), button, other)
     code = _new_code()
-    _previews[code] = Preview(*_as_shown(action, changes, contents), button, other)
+    # The same preview printed again because its card has no yes keeps its code,
+    # or the card already on screen would be answering for another one.
+    if call and call.held_back:
+        waiting = _previews.get(call.held_back)
+        if waiting and waiting.promise == preview.promise:
+            code = call.held_back
+    _previews[code] = preview
     while len(_previews) > MAX_PREVIEWS:
         del _previews[next(iter(_previews))]
-    if call := current_call.get():
+    if call:
         call.preview_code = code
     return code
 
@@ -393,6 +407,20 @@ def ask_for_yes(code: str, then: str) -> str:
 
     ``then`` says how to go ahead: "call again with confirm=true and ...".
     """
+    call = current_call.get()
+    if call and call.turned_down:
+        return for_assistant(
+            f"Preview code: {code}\n"
+            "The user turned this down on its card. Leave it alone, and make a new preview "
+            "only if they ask for it again."
+        )
+    if call and call.shows_cards:
+        return for_assistant(
+            f"Preview code: {code}\n"
+            "ACTION REQUIRED: Call show_confirmation_card with this preview_code, unless its "
+            "card is already on screen. Then stop and wait: only the user's press on the card "
+            f"counts, not a yes in the chat. Once they have pressed the button, {then}"
+        )
     return for_assistant(
         f"Preview code: {code}\n"
         "ACTION REQUIRED: Show the user this preview and ask for their go-ahead. Only after "
@@ -434,8 +462,36 @@ def why_not_approved(
         return "the files, their new places or their names are not the ones in that preview"
     if shown.inside != _fingerprint(contents):
         return "something inside the folder was added, removed or changed since that preview"
+    if reason := _no_yes_on_the_card(code, shown):
+        return reason
     del _previews[code]
     return ""
+
+
+def _no_yes_on_the_card(code: str, shown: Preview) -> str:
+    """Why the card doesn't allow this preview, or "" when it does.
+
+    In an app that shows cards, the user's press is the only yes: a code alone
+    can come from the assistant. Elsewhere there is no card to ask.
+    """
+    call = current_call.get()
+    if call is None or not call.shows_cards:
+        return ""
+    # Imported here because that module needs this one first.
+    from . import _rename_log
+
+    call.held_back = code
+    try:
+        answer = _rename_log.take_answer(code, shown.promise)
+    except (_rename_log.HistoryError, OSError) as e:
+        return f"the user's answer on the card could not be read ({e})"
+    if answer == _rename_log.APPROVED:
+        call.held_back = ""
+        return ""
+    if answer == _rename_log.CANCELLED:
+        call.turned_down = True
+        return f'the user pressed "{shown.other}" on its card'
+    return "the user has not pressed the button on its card"
 
 
 def installed_program(path: Path) -> str:

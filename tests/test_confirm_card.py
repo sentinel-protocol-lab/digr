@@ -5,6 +5,7 @@ from what a preview printed there.
 """
 
 import json
+import os
 import subprocess
 import sys
 from contextlib import asynccontextmanager
@@ -17,7 +18,14 @@ from digr.config import Config
 from digr.server import create_server
 from digr.tools import _rename_log, _shared
 from digr.tools.confirm_card import CARD, PAGE
-from tests.conftest import preview_code
+from tests.conftest import preview_code, search_code
+from tests.test_move_folder_drives import (  # noqa: F401 (fixtures)
+    _drive,
+    _job_code,
+    kits,
+    slow_clock,
+    two_drives,
+)
 
 SHOWS_CARDS = advertise(EXTENSION_ID, {"mimeTypes": [APP_MIME_TYPE]})
 
@@ -53,7 +61,7 @@ def kicks(tmp_path):
 
 
 def _paths(folder):
-    return sorted(str(p) for p in folder.iterdir())
+    return sorted(str(p) for p in folder.glob("*.wav"))
 
 
 async def _card(client, preview):
@@ -127,9 +135,9 @@ async def test_each_kind_of_change_names_itself_on_the_button(kicks, tmp_path):
         await button("rename", "rename_with_metadata", filepaths=_paths(kicks), prefix="A")
         await button("folder", "move_folder", folder=str(kicks), destination=to)
         await button("folder name", "move_folder", folder=str(kicks), new_name="Kicks")
-        _rename_log.begin_change("file move", [(tmp_path / "old" / "kick 01.wav", kicks / "kick 01.wav")])
+        _rename_log.begin_change(_rename_log.FILE_MOVE, [(tmp_path / "old" / "kick 01.wav", kicks / "kick 01.wav")])
         await button("undo", "undo_change")
-        _rename_log.begin_change("file move", [(tmp_path / "a.wav", tmp_path / "gone.wav")])
+        _rename_log.begin_change(_rename_log.FILE_MOVE, [(tmp_path / "a.wav", tmp_path / "gone.wav")])
         await button("undo, gone", "undo_change")
 
     assert seen == {
@@ -294,3 +302,235 @@ def test_the_promise_changes_with_anything_the_yes_covers(kicks, tmp_path):
     assert promise(contents=("something inside",)) != first
     kick.write_bytes(b"a different recording")
     assert promise() != first
+
+
+# ---------------------------------------------------------------------------
+# Only the card's yes counts, in an app that shows cards
+# ---------------------------------------------------------------------------
+
+
+def _tree(folder):
+    """Every file and folder under ``folder``, with what each file holds."""
+    return {
+        str(p.relative_to(folder)): p.read_bytes() if p.is_file() else None
+        for p in folder.rglob("*")
+        if not os.path.basename(p).startswith(".")
+    }
+
+
+def _moved_earlier(kind, now, tmp_path):
+    """A change for an undo to put back."""
+    before = tmp_path / "Before" / now.name
+    before.parent.mkdir()
+    _rename_log.begin_change(kind, [(before, now)])
+
+
+# Everything that needs a preview's code: the tool, what it is asked for, and
+# what has to be there first.
+CHANGES = {
+    "collect_samples": lambda k, t: ("collect_samples", {"keyword": "kick", "move": True, "destination": str(t / "To")}),
+    "copy_samples": lambda k, t: ("copy_samples", {"filepaths": _paths(k), "move": True, "destination": str(t / "To")}),
+    "collect_search_results": lambda k, t: (
+        "collect_search_results", {"result_numbers": "1,2", "move": True, "destination": str(t / "To")}
+    ),
+    "sort_samples": lambda k, t: ("sort_samples", {"source_keyword": "kick", "move": True, "destination": str(t / "To")}),
+    "rename_with_metadata": lambda k, t: ("rename_with_metadata", {"filepaths": _paths(k), "prefix": "A"}),
+    "move_folder": lambda k, t: ("move_folder", {"folder": str(k / "Deep"), "destination": str(t / "To")}),
+    "undo_change, files": lambda k, t: (
+        _moved_earlier(_rename_log.FILE_MOVE, k / "kick 01.wav", t) or ("undo_change", {})
+    ),
+    "undo_change, a folder": lambda k, t: (
+        _moved_earlier(_rename_log.FOLDER_MOVE, k / "Deep", t) or ("undo_change", {})
+    ),
+}
+
+
+@pytest.fixture
+def library(kicks):
+    """The kicks, and a folder of its own that may be moved."""
+    (kicks / "Deep").mkdir()
+    (kicks / "Deep" / "sub.wav").write_bytes(b"made up")
+    (kicks / "kick deep.wav").rename(kicks / "Deep" / "kick deep.wav")
+    return kicks
+
+
+@pytest.fixture
+def ask(library, tmp_path):
+    """Ask one tool for its change, ready to be asked again with the go-ahead."""
+
+    async def ready(client, name):
+        tool, arguments = CHANGES[name](library, tmp_path)
+        if name == "collect_search_results":
+            found = await client.call("search_samples", keyword="kick")
+            arguments["search_code"] = search_code(found)
+
+        async def asked(**more):
+            return await client.call(tool, **arguments, **more)
+
+        return asked
+
+    return ready
+
+
+def _press(client, code, go_ahead=True):
+    return client.call("confirm_change", preview_code=code, go_ahead=go_ahead)
+
+
+@pytest.mark.parametrize("name", CHANGES)
+async def test_a_change_waits_for_the_press_and_one_press_allows_one_run(
+    name, ask, library, tmp_path
+):
+    async with app(libraries={"Mine": library}) as client:
+        asked = await ask(client, name)
+        preview = await asked()
+        code = preview_code(preview)
+        before = _tree(tmp_path)
+
+        no_card = await asked(confirm=True, preview_code=code)
+        await _card(client, preview)
+        no_press = await asked(confirm=True, preview_code=code)
+
+        for refused in (no_card, no_press):
+            assert refused.startswith("NOT DONE: nothing was ")
+            assert "the user has not pressed the button on its card" in refused
+            # The card on screen keeps answering for this very preview.
+            assert preview_code(refused) == code
+        assert _tree(tmp_path) == before
+
+        assert await _press(client, code) == "approved"
+        assert _tree(tmp_path) == before
+        done = await asked(confirm=True, preview_code=code)
+        after = _tree(tmp_path)
+        assert "NOT DONE" not in done
+        assert after != before
+
+        await asked(confirm=True, preview_code=code)
+        assert _tree(tmp_path) == after
+
+
+@pytest.mark.parametrize("name", CHANGES)
+async def test_a_cancelled_change_never_runs(name, ask, library, tmp_path):
+    async with app(libraries={"Mine": library}) as client:
+        asked = await ask(client, name)
+        preview = await asked()
+        code = preview_code(preview)
+        before = _tree(tmp_path)
+        await _card(client, preview)
+        await _press(client, code, go_ahead=False)
+
+        for _ in range(2):
+            refused = await asked(confirm=True, preview_code=code)
+            assert 'the user pressed "Cancel" on its card' in refused
+            assert "only if they ask for it again" in refused
+            assert "ACTION REQUIRED" not in refused
+        assert "already cancelled" in (await _card(client, preview))["error"]
+        assert _tree(tmp_path) == before
+
+        # Asked for again, it gets a card of its own.
+        assert preview_code(await asked()) != code
+
+
+async def test_a_file_changed_after_the_preview_is_not_moved_by_a_press(ask, library, tmp_path):
+    async with app(libraries={"Mine": library}) as client:
+        asked = await ask(client, "copy_samples")
+        preview = await asked()
+        code = preview_code(preview)
+        await _card(client, preview)
+        (library / "kick 01.wav").write_bytes(b"saved again")
+        await _press(client, code)
+        before = _tree(tmp_path)
+
+        refused = await asked(confirm=True, preview_code=code)
+
+        assert "are not the ones in that preview" in refused
+        # What would happen now is a new preview, and the old press isn't its yes.
+        assert preview_code(refused) != code
+        again = await asked(confirm=True, preview_code=preview_code(refused))
+        assert "the user has not pressed the button" in again
+        assert _tree(tmp_path) == before
+
+
+async def test_a_yes_that_cannot_be_used_up_allows_nothing(ask, library, tmp_path, monkeypatch):
+    async with app(libraries={"Mine": library}) as client:
+        asked = await ask(client, "copy_samples")
+        preview = await asked()
+        code = preview_code(preview)
+        await _card(client, preview)
+        await _press(client, code)
+        before = _tree(tmp_path)
+
+        def full(path, content):
+            raise OSError("the disk is full")
+
+        with monkeypatch.context() as broken:
+            broken.setattr(_rename_log, "_replace_file", full)
+            refused = await asked(confirm=True, preview_code=code)
+        assert "could not be read (the disk is full)" in refused
+        assert _tree(tmp_path) == before
+
+        # The press still counts once the file can be written.
+        assert "NOT DONE" not in await asked(confirm=True, preview_code=code)
+
+
+async def test_a_copy_needs_no_card(library, tmp_path):
+    async with app(libraries={"Mine": library}) as client:
+        await client.call(
+            "collect_samples", keyword="kick", destination=str(tmp_path / "To"), confirm=True
+        )
+
+    assert (tmp_path / "To").exists()
+    assert not _rename_log.card_answers_path().exists()
+
+
+@pytest.mark.parametrize("name", CHANGES)
+async def test_without_cards_the_code_is_enough_and_no_card_is_mentioned(
+    name, ask, library, tmp_path
+):
+    async with app(cards=False, libraries={"Mine": library}) as client:
+        asked = await ask(client, name)
+        preview = await asked()
+        before = _tree(tmp_path)
+        done = await asked(confirm=True, preview_code=preview_code(preview))
+
+    assert "ACTION REQUIRED: Show the user this preview and ask for their go-ahead." in preview
+    assert "show_confirmation_card" not in preview
+    assert "NOT DONE" not in done
+    assert _tree(tmp_path) != before
+
+
+async def test_an_unfinished_folder_move_carries_on_without_a_card_but_is_not_removed_without_one(
+    kits, tmp_path, two_drives, slow_clock  # noqa: F811 (fixtures)
+):
+    request = {"folder": str(kits), "destination": str(_drive(tmp_path))}
+    async with app() as client:
+        preview = await client.call("move_folder", **request)
+        await _card(client, preview)
+        await _press(client, preview_code(preview))
+        started = await client.call(
+            "move_folder", **request, confirm=True, preview_code=preview_code(preview)
+        )
+        stop = await client.call("move_folder", **request, cancel=True)
+        card = await _card(client, stop)
+        code = preview_code(stop)
+        before = _tree(tmp_path)
+        refused = await client.call(
+            "move_folder", **request, cancel=True, confirm=True, preview_code=code
+        )
+        assert "the user has not pressed the button on its card" in refused
+        await _press(client, code, go_ahead=False)
+        kept = await client.call(
+            "move_folder", **request, cancel=True, confirm=True, preview_code=code
+        )
+        assert _tree(tmp_path) == before
+
+        reply = started
+        for _ in range(30):
+            if not _job_code(reply):
+                break
+            reply = await client.call("move_folder", job_code=_job_code(reply), confirm=True)
+
+    assert (card["button"], card["other"]) == ("Remove the unfinished copy", "Keep it")
+    assert card["cancelled"] == "Kept. Nothing was changed."
+    assert 'the user pressed "Keep it" on its card' in kept
+    assert _job_code(started)
+    assert "Moved the folder" in reply
