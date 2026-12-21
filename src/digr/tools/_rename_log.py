@@ -542,12 +542,21 @@ def answer_card(code: str, approved: bool) -> bool:
     with _one_writer():
         answers = _card_answers()
         entry = answers.get(code, {})
-        if entry.get("answer") == CANCELLED:
-            return not approved
-        if entry.get("answer") not in (WAITING, APPROVED):
+        if entry.get("answer") not in (WAITING, APPROVED, CANCELLED):
+            return False
+        if approved and entry["answer"] == CANCELLED:
             return False
         entry["answer"] = APPROVED if approved else CANCELLED
         entry["at"] = time.time()
+        # The same change can be on two cards. Only the latest answer counts, so
+        # an unused yes on the other one goes.
+        for other, its in list(answers.items()):
+            same = other != code and its.get("promise") == entry.get("promise")
+            if same and its.get("answer") == APPROVED:
+                if approved:
+                    del answers[other]
+                else:
+                    its["answer"] = CANCELLED
         _save_card_answers(answers)
     return True
 

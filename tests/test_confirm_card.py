@@ -576,6 +576,64 @@ async def test_cancel_after_a_yes_whose_reply_was_lost_stops_the_change(ask, lib
         assert _tree(tmp_path) == before
 
 
+async def _two_cards(client, asked):
+    """The same change asked for twice, so each preview has a card of its own."""
+    codes = []
+    for _ in range(2):
+        preview = await asked()
+        await _card(client, preview)
+        codes.append(preview_code(preview))
+    assert codes[0] != codes[1]
+    return codes
+
+
+async def test_cancel_also_stops_a_yes_left_on_another_card_for_the_same_change(
+    ask, library, tmp_path
+):
+    async with app(libraries={"Mine": library}) as client:
+        asked = await ask(client, "copy_samples")
+        first, second = await _two_cards(client, asked)
+        before = _tree(tmp_path)
+        await _press(client, first)
+        await _press(client, second, go_ahead=False)
+
+        for code in (first, second):
+            refused = await asked(confirm=True, preview_code=code)
+            assert 'the user pressed "Cancel" on its card' in refused
+        assert _tree(tmp_path) == before
+
+
+async def test_a_yes_left_on_another_card_cannot_repeat_a_change_that_was_undone(
+    ask, library, tmp_path
+):
+    async with app(libraries={"Mine": library}) as client:
+        asked = await ask(client, "copy_samples")
+        first, second = await _two_cards(client, asked)
+        files = _paths(library)
+        await _press(client, first)
+        await _press(client, second)
+        assert "NOT DONE" not in await asked(confirm=True, preview_code=second)
+        assert _paths(library) == []
+        undo = await client.call("undo_change")
+        await _card(client, undo)
+        await _press(client, preview_code(undo))
+        await client.call("undo_change", confirm=True, preview_code=preview_code(undo))
+        assert _paths(library) == files
+
+        assert "NOT DONE" in await asked(confirm=True, preview_code=first)
+        assert _paths(library) == files
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_an_answer_leaves_a_yes_for_a_different_change_alone(approved):
+    _rename_log.wait_for_answer("abcde", "this")
+    _rename_log.wait_for_answer("fghij", "that")
+    _rename_log.answer_card("abcde", True)
+    _rename_log.answer_card("fghij", approved)
+
+    assert _rename_log.take_answer("abcde", "this") == _rename_log.APPROVED
+
+
 async def test_the_same_button_pressed_twice_still_allows_one_run(ask, library, tmp_path):
     async with app(libraries={"Mine": library}) as client:
         asked = await ask(client, "copy_samples")
