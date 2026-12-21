@@ -18,7 +18,7 @@ from digr.tools.confirm_card import PAGE
 # would see and what the page sent to the app after each one.
 PRETEND_APP = r"""
 const vm = require("node:vm");
-const { script, ids, steps } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const { script, ids, steps, before } = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
 const elements = {}, listeners = [], timers = [];
 let sent = [];
 const element = id => ({ id, textContent: "", hidden: false, disabled: false, className: "",
@@ -60,6 +60,10 @@ const seen = () => {
       deliver({ jsonrpc: "2.0", id: asked(value).id, ...extra }, {});
     else throw new Error("unknown step " + kind);
     await new Promise(done => setImmediate(done));
+    // A card that has just appeared asks what was answered before.
+    const asks = sent.find(m => m.method === "tools/call" && !("go_ahead" in m.params.arguments));
+    if (asks && before) deliver({ jsonrpc: "2.0", id: asks.id, ...before });
+    await new Promise(done => setImmediate(done));
     sentEver.push(...sent);
     shown.push(seen());
   }
@@ -86,6 +90,9 @@ def _digr_says(answer):
     return ("reply", "tools/call", {"result": _text(answer)})
 
 
+WAITING = {"result": _text("waiting")}
+
+
 @pytest.fixture
 def play():
     """Play some steps on the page and return what each one led to."""
@@ -100,10 +107,10 @@ def play():
         for tag in re.findall(r"<\w+ [^>]*id=[^>]*>", PAGE)
     }
 
-    def played(*steps):
+    def played(*steps, before=WAITING):
         run = subprocess.run(
             [node, "-e", PRETEND_APP],
-            input=json.dumps({"script": script, "ids": ids, "steps": steps}),
+            input=json.dumps({"script": script, "ids": ids, "steps": steps, "before": before}),
             capture_output=True, text=True, encoding="utf-8", timeout=60,
         )
         assert run.returncode == 0, run.stderr
@@ -272,6 +279,52 @@ def test_a_stopped_call_does_not_leave_the_card_waiting(play):
 
     assert play(stopped)[0]["preview"] == "The preview was stopped. Ask for it again."
     assert play(_shows(), stopped)[1]["preview"] == CARD["preview"]
+
+
+@pytest.mark.parametrize(
+    "before, said",
+    [
+        ("approved", "Your answer is saved: Move 3 files. The result will appear in the chat. "
+         'If nothing happens, type "done".'),
+        ("cancelled", CARD["cancelled"]),
+        ("unusable", "This card can't be used any more. Check the chat to see if the change was "
+         "made, or ask for a new preview."),
+    ],
+)
+def test_a_reopened_card_that_was_answered_has_no_buttons(play, before, said):
+    """Going back into a chat runs the page again from the start."""
+    shown, opened = play(_shows(), ("press", "details"), before={"result": _text(before)})
+
+    (asked,) = _calls(shown)
+    assert asked["arguments"] == {"preview_code": "abcde"}
+    assert shown["said"] == said
+    assert (shown["buttons"], shown["preview"], shown["details"]) == ("gone", None, "Show details")
+    # It was told once already; opening the chat must not start anything.
+    assert _messages(shown) == []
+    assert opened["preview"] == CARD["preview"] and opened["buttons"] == "gone"
+
+
+def test_a_card_has_no_buttons_until_digr_says_it_is_waiting(play):
+    shown, later = play(_shows(), ("time passes",), before=None)
+
+    assert (shown["preview"], shown["buttons"]) == (CARD["preview"], "gone")
+    # Digr never replied: the buttons come, and a press is checked by Digr anyway.
+    assert later["buttons"] == "on"
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        {"error": {"code": -32000, "message": "no"}},
+        {"result": {"isError": True, **_text("approved")}},
+        {"result": _text("not saved")},
+    ],
+    ids=["an error", "a failed call", "busy"],
+)
+def test_a_card_that_cannot_ask_digr_still_has_its_buttons(play, before):
+    (shown,) = play(_shows(), before=before)
+
+    assert shown["buttons"] == "on" and shown["said"] == ""
 
 
 def test_the_same_card_sent_again_does_not_bring_back_used_buttons(play):

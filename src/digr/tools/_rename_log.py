@@ -520,6 +520,17 @@ def wait_for_answer(code: str, promise: str) -> str:
     return WAITING
 
 
+def saved_answer(code: str) -> str:
+    """What the card's file says now, and nothing is changed: ``WAITING``,
+    ``APPROVED`` or ``CANCELLED``, or "" when the card can't be used any more."""
+    with _one_writer():
+        entry = _card_answers().get(code, {})
+    answer = entry.get("answer")
+    if answer not in (WAITING, APPROVED, CANCELLED) or _ran_out(entry):
+        return ""
+    return answer
+
+
 def answer_card(code: str, approved: bool) -> bool:
     """Leave the user's answer. False when the card can't take it any more.
 

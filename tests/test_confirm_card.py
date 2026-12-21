@@ -210,6 +210,44 @@ async def test_a_press_only_records_the_answer(kicks, tmp_path):
     assert not (tmp_path / "To").exists()
 
 
+async def test_asking_what_was_answered_changes_nothing(kicks, tmp_path):
+    """A card asks when its chat is opened again, so it shows no used buttons."""
+    async with app() as client:
+        move = {"filepaths": _paths(kicks), "destination": str(tmp_path / "To"), "move": True}
+        preview = await client.call("copy_samples", **move)
+        code = preview_code(preview)
+
+        async def asked():
+            before = _rename_log.card_answers_path()
+            before = before.read_bytes() if before.exists() else None
+            answer = await client.call("confirm_change", preview_code=code)
+            assert before is None or _rename_log.card_answers_path().read_bytes() == before
+            return answer
+
+        assert await asked() == "unusable"
+        await _card(client, preview)
+        assert await asked() == "waiting"
+        # Asking is not a press.
+        assert "NOT DONE" in await client.call(
+            "copy_samples", **move, confirm=True, preview_code=code
+        )
+        await client.call("confirm_change", preview_code=code, go_ahead=True)
+        assert await asked() == "approved"
+        _pressed(code, minutes_ago=11)
+        assert await asked() == "unusable"
+        _pressed(code, minutes_ago=1)
+        assert "NOT DONE" not in await client.call(
+            "copy_samples", **move, confirm=True, preview_code=code
+        )
+        assert await asked() == "unusable"
+
+        undo = await client.call("undo_change")
+        code = preview_code(undo)
+        await _card(client, undo)
+        await client.call("confirm_change", preview_code=code, go_ahead=False)
+        assert await asked() == "cancelled"
+
+
 async def test_an_answer_that_cannot_be_saved_is_not_a_yes(kicks, tmp_path, monkeypatch):
     async with app() as client:
         preview = await client.call(

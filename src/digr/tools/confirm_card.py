@@ -70,12 +70,18 @@ async def show_confirmation_card(preview_code: str, ctx: Context) -> dict[str, s
     }
 
 
-async def confirm_change(preview_code: str, go_ahead: bool, ctx: Context) -> str:
-    """The card's own buttons. Not for the assistant."""
+async def confirm_change(preview_code: str, ctx: Context, go_ahead: bool | None = None) -> str:
+    """The card's own buttons. Not for the assistant.
+
+    Without go_ahead nothing is answered: the card asks what was answered before.
+    """
     if not client_supports_apps(ctx):
         return "unusable"
+    code = preview_code.strip().lower()
     try:
-        saved = _rename_log.answer_card(preview_code.strip().lower(), go_ahead)
+        if go_ahead is None:
+            return _rename_log.saved_answer(code) or "unusable"
+        saved = _rename_log.answer_card(code, go_ahead)
     except (_rename_log.HistoryError, OSError):
         return "not saved"
     if not saved:
@@ -131,8 +137,10 @@ const ask = (method, params) => new Promise((resolve, reject) => {
 });
 // Digr answers at once, or within 5 seconds when its other copy is busy.
 const DIGR_ANSWERS_WITHIN = 20000;
-const orGiveUp = reply => Promise.race([reply,
-  new Promise((_, reject) => setTimeout(() => reject(new Error("no reply")), DIGR_ANSWERS_WITHIN))]);
+const askDigr = (code, answer) => Promise.race([
+  ask("tools/call", { name: "confirm_change", arguments: { preview_code: code, ...answer } }),
+  new Promise((_, reject) => setTimeout(() => reject(new Error("no reply")), DIGR_ANSWERS_WITHIN)),
+]).then(reply => reply.isError ? "no reply" : textOf(reply)).catch(() => "no reply");
 const textOf = result => (result.content || []).map(part => part.text || "").join("");
 const lock = locked => { el("go").disabled = el("other").disabled = locked; };
 function say(first, rest) {
@@ -156,10 +164,24 @@ function shrink(first, rest) {
   el("preview").before(el("answer"));
   document.body.className = "answered";
   open(false);
-  el("details").focus({ preventScroll: true });
 }
 
-function show(result) {
+const USED = "This card can't be used any more. Check the chat to see if the change was made, "
+  + "or ask for a new preview.";
+
+// Shrinks the card when this is a saved answer, and says whether it was one.
+function settled(answer) {
+  if (answer === "approved") {
+    shrink(`Your answer is saved: ${card.button}.`,
+      'The result will appear in the chat. If nothing happens, type "done".');
+  } else if (answer === "cancelled") {
+    const end = card.cancelled.indexOf(".") + 1;
+    shrink(card.cancelled.slice(0, end), card.cancelled.slice(end).trim());
+  } else return false;
+  return true;
+}
+
+async function show(result) {
   let given = null;
   try { given = JSON.parse(textOf(result)); } catch {}
   // The same preview sent again must not bring back buttons already used.
@@ -171,7 +193,7 @@ function show(result) {
   el("title").hidden = el("preview").hidden = false;
   el("details").hidden = true;
   el("buttons").after(el("answer"));
-  el("buttons").hidden = !card;
+  el("buttons").hidden = true;
   lock(false);
   if (!card) {
     el("preview").textContent = (given && given.error) || "The preview could not be shown here.";
@@ -180,6 +202,13 @@ function show(result) {
   el("preview").textContent = card.preview;
   el("go").textContent = card.button;
   el("other").textContent = card.other;
+  // An app that opens a chat again runs the page from the start with the reply
+  // it had then, so only Digr knows whether the buttons have been used.
+  const shown = card;
+  const answer = await askDigr(card.code, {});
+  if (card !== shown || settled(answer)) return;
+  if (answer === "unusable") shrink("", USED);
+  else el("buttons").hidden = false;
 }
 
 async function press(goAhead) {
@@ -187,23 +216,13 @@ async function press(goAhead) {
   const pressed = card;
   lock(true);
   say("", "");
-  let answer = "no reply";
-  try {
-    const reply = await orGiveUp(ask("tools/call", { name: "confirm_change",
-      arguments: { preview_code: pressed.code, go_ahead: goAhead } }));
-    if (!reply.isError) answer = textOf(reply);
-  } catch {}
+  const answer = await askDigr(card.code, { go_ahead: goAhead });
   if (card !== pressed) return;
-  if (answer === "approved") {
-    shrink(`Your answer is saved: ${card.button}.`,
-      'The result will appear in the chat. If nothing happens, type "done".');
-    tellTheChat(`I pressed "${card.button}" on the Digr card. Go ahead with preview ${card.code}.`);
-  } else if (answer === "cancelled") {
-    const end = card.cancelled.indexOf(".") + 1;
-    shrink(card.cancelled.slice(0, end), card.cancelled.slice(end).trim());
+  if (settled(answer)) {
+    if (answer === "approved")
+      tellTheChat(`I pressed "${card.button}" on the Digr card. Go ahead with preview ${card.code}.`);
   } else if (answer === "unusable") {
-    say("", "This card can't be used any more. Check the chat to see if the change was made, "
-      + "or ask for a new preview.");
+    say("", USED);
   } else {
     say("", answer === "not saved"
       ? "Your answer wasn't saved, so nothing was changed. Try again."
