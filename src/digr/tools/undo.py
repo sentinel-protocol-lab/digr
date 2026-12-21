@@ -32,6 +32,7 @@ from ._shared import (
     copy_or_move,
     drive_missing,
     file_state,
+    note_names,
     renamed_drive_hint,
     why_not_approved,
 )
@@ -83,6 +84,7 @@ def _overlaps(one: dict, other: dict) -> bool:
 
 
 def _listing(changes: list[dict], picked: int) -> str:
+    note_names(pair[end] for entry in changes for pair in entry["renames"] for end in ("from", "to"))
     text = "Recent changes, newest first:\n"
     for number, entry in enumerate(changes[:CHANGES_LISTED], 1):
         marker = "  <- this one" if number == picked else ""
@@ -184,7 +186,9 @@ async def undo_change(
             restorable.append((old, new, pair))
 
     restores = [(new, old) for old, new, _ in restorable]
-    action = f"undo {entry['id']}"
+    # The files that would leave the history are part of the yes too: one that
+    # goes missing after the preview was shown there as staying.
+    action = "\n".join([f"undo {entry['id']}", *gone])
     states = {new: file_state(new) for new, _ in restores}
     done_word = "moved" if kind in (FILE_MOVE, FOLDER_MOVE) else "renamed"
     stop = ""
@@ -193,8 +197,12 @@ async def undo_change(
 
     if not confirm or stop:
         result = stop + listing + f"\nPREVIEW -- Undo change {change}, from {when}:\n\n"
+        folder = None
         for old, new, _ in restorable:
             if kind == FILE_RENAME:
+                if new.parent != folder:
+                    folder = new.parent
+                    result += f"In {os.path.join(folder, '')}\n"
                 result += f"  {new.name}\n  -> {old.name}\n\n"
             else:
                 result += f"  {new}\n  -> {old}\n\n"

@@ -46,6 +46,7 @@ from ._shared import (
     installed_program,
     is_leftover,
     is_plain_name,
+    note_names,
     parse_filepaths,
     parse_result_numbers,
     same_drive,
@@ -423,6 +424,7 @@ def _move_list(plan: _Outcome, dest_path: Path, numbers: Sequence[int | None]) -
 
     Two files can share a name, so the folder is what tells them apart.
     """
+    note_names(job.src for job in plan.jobs)
     text = ""
     folder = None
     for number, job, place in zip(numbers, plan.jobs, plan.places):
@@ -1182,7 +1184,13 @@ async def rename_with_metadata(
 
     if not confirm or stop:
         result = stop + "PREVIEW -- Rename plan:\n\n"
+        note_names(old for old, _, _ in plan)
+        folder = None
         for old, new, info in plan:
+            # Two files can share a name, so the folder is what tells them apart.
+            if old.parent != folder:
+                folder = old.parent
+                result += f"In {os.path.join(folder, '')}\n"
             if old == new:
                 result += f"  {old.name} -- {info} (SKIPPED)\n"
             else:

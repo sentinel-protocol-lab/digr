@@ -54,6 +54,7 @@ from ._shared import (
     is_junk_path,
     is_leftover,
     is_plain_name,
+    note_names,
     rename_no_replace,
     same_drive,
     same_folder,
@@ -347,6 +348,7 @@ def _preview(
 def _folder_warnings(folder: Path, target: Path, contents: Contents) -> str:
     """What a folder preview must point out, as a file preview does: paths
     Windows may refuse, and shortcuts that will point nowhere after the move."""
+    note_names(entry[0] for entry in contents.entries)
     text = ""
     if _shared.ON_WINDOWS:
         long_paths = [
@@ -399,6 +401,7 @@ def _what_is_approved(kind: str, folder: Path, target: Path) -> str:
 
 
 def _approval(kind: str, folder: Path, target: Path, contents: Contents) -> str:
+    note_names([folder, target])
     verb = "rename" if kind == FOLDER_RENAME else "move"
     code = save_preview(
         _what_is_approved(kind, folder, target), [], contents.entries,
@@ -1644,6 +1647,7 @@ def _cancel(src: Path, target: Path, confirm: bool, preview_code: str) -> str:
         and (os.path.islink(hidden / w) or not os.path.isdir(hidden / w))
     ]
     skipped = _name_list("Listed in the marker but not inside the hidden folder, so never removed", outside)
+    note_names([hidden, src, *outside])
     action = f"cancel|{src}|{target}"
     reason = why_not_approved(preview_code, action, [], tuple(removable)) if confirm else ""
     if not confirm or reason:
@@ -1731,14 +1735,14 @@ async def undo_folder(entry: dict, change: int, listing: str, when: str, confirm
         # Gone for good: removed with a yes, so it never blocks older changes.
         action = f"undo {entry['id']}|gone"
         note = f"  - {current} -- no longer there; moved, renamed or deleted since\n"
-        if confirm and not why_not_approved(preview_code, action, []):
+        reason = why_not_approved(preview_code, action, []) if confirm else ""
+        if confirm and not reason:
             saved = finish_change(entry["id"], [])
             text = f"Removed from the history (1): change {change}, from {when}.\n" + note
             if not saved:
                 text += "\nWARNING: The undo history could not be updated, so it still lists it.\n"
             return text
-        stop = _turned_down(why_not_approved(preview_code, action, []), "removed") if confirm else ""
-        return stop + head + (
+        return _turned_down(reason, "removed") + head + (
             "The folder can't be put back and this change will be removed from the history:\n"
             + note
             + "\n"

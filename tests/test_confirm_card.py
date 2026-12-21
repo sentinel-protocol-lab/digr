@@ -17,7 +17,7 @@ from mcp.server.apps import APP_MIME_TYPE, EXTENSION_ID
 
 from digr.config import Config
 from digr.server import create_server
-from digr.tools import _rename_log, _shared
+from digr.tools import _rename_log, _shared, folders
 from digr.tools.confirm_card import CARD, PAGE
 from tests.conftest import preview_code, search_code
 from tests.test_move_folder_drives import (  # noqa: F401 (fixtures)
@@ -718,6 +718,209 @@ async def test_the_card_says_what_the_change_does_and_that_it_can_be_undone(libr
     assert "may not find them after the move.\n" in shown["copy_samples"]
     assert "may not find them after the rename.\n" in shown["rename_with_metadata"]
     assert shown["move_folder"].endswith("may not find them after the move.")
+
+
+async def test_a_rename_and_its_undo_say_which_folder_each_file_is_in(tmp_path):
+    folders = [tmp_path / "Kits A", tmp_path / "Kits B"]
+    for folder in folders:
+        folder.mkdir()
+        (folder / "kick.wav").write_bytes(b"made up")
+    files = [str(folder / "kick.wav") for folder in folders]
+    lines = [f"In {folder}{os.sep}" for folder in folders]
+    async with app() as client:
+        cards = [
+            (await _card(client, await client.call(
+                "rename_with_metadata", filepaths=[file], prefix="A"
+            )))["preview"]
+            for file in files
+        ]
+        both = await client.call("rename_with_metadata", filepaths=files, prefix="A")
+        await _card(client, both)
+        await _press(client, preview_code(both))
+        await client.call(
+            "rename_with_metadata", filepaths=files, prefix="A",
+            confirm=True, preview_code=preview_code(both),
+        )
+        undo = (await _card(client, await client.call("undo_change")))["preview"]
+
+    for card, line in zip(cards, lines):
+        assert line in card.splitlines()
+    assert cards[0] != cards[1]
+    for shown in (both, undo):
+        assert [line for line in shown.splitlines() if line.startswith("In ")] == lines
+
+
+async def test_an_undo_drops_no_file_its_card_said_would_stay(tmp_path):
+    before, now = [tmp_path / n for n in ("a.wav", "b.wav")], [tmp_path / n for n in ("A_a.wav", "A_b.wav")]
+    _rename_log.begin_change(_rename_log.FILE_RENAME, list(zip(before, now)))
+    for path in (*now, before[1]):
+        path.write_bytes(b"made up")
+    async with app() as client:
+        preview = await client.call("undo_change")
+        card = await _card(client, preview)
+        assert "They stay in the history" in card["preview"]
+        now[1].rename(tmp_path / "mine.wav")
+        await _press(client, preview_code(preview))
+
+        refused = await client.call("undo_change", confirm=True, preview_code=preview_code(preview))
+
+        assert "NOT DONE" in refused and "will be removed from the history" in refused
+        assert now[0].exists()
+        ((entry,),) = [_rename_log.read_history()]
+        assert len(entry["renames"]) == 2
+
+
+@pytest.fixture
+def folder_gone(tmp_path):
+    """A folder move whose folder has been deleted since."""
+    _rename_log.begin_change(_rename_log.FOLDER_MOVE, [(tmp_path / "Was", tmp_path / "Gone")])
+
+
+async def test_a_folder_move_that_cannot_be_undone_leaves_the_history_only_by_the_press(folder_gone):
+    async with app() as client:
+        preview = await client.call("undo_change")
+        code = preview_code(preview)
+        await _card(client, preview)
+
+        for wrong in ("", code):
+            refused = await client.call("undo_change", confirm=True, preview_code=wrong)
+            assert "NOT DONE: nothing was removed" in refused
+            assert len(_rename_log.read_history()) == 1
+
+        await _press(client, code)
+        done = await client.call("undo_change", confirm=True, preview_code=code)
+        assert "Removed from the history" in done
+        assert _rename_log.read_history() == []
+
+
+async def test_a_press_that_lands_during_a_refusal_is_not_wasted(folder_gone, monkeypatch):
+    check = folders.why_not_approved
+    async with app() as client:
+        preview = await client.call("undo_change")
+        code = preview_code(preview)
+        await _card(client, preview)
+
+        def pressed_just_after(*asked):
+            reason = check(*asked)
+            _rename_log.answer_card(code, True)
+            return reason
+
+        with monkeypatch.context() as during:
+            during.setattr(folders, "why_not_approved", pressed_just_after)
+            refused = await client.call("undo_change", confirm=True, preview_code=code)
+        assert "NOT DONE" in refused
+
+        done = await client.call("undo_change", confirm=True, preview_code=code)
+        assert "Removed from the history" in done
+
+
+async def test_the_card_warns_about_files_inside_an_installed_program(tmp_path):
+    inside = tmp_path / "Some DAW.app" / "Contents"
+    inside.mkdir(parents=True)
+    (inside / "kick.wav").write_bytes(b"made up")
+    async with app() as client:
+        for tool, arguments in (
+            ("copy_samples", {"move": True, "destination": str(tmp_path / "To")}),
+            ("rename_with_metadata", {"prefix": "A"}),
+        ):
+            preview = await client.call(tool, filepaths=[str(inside / "kick.wav")], **arguments)
+            card = await _card(client, preview)
+            assert "WARNING: 1 of these files are inside an installed program" in card["preview"]
+
+
+@pytest.mark.parametrize("name", CHANGES)
+async def test_the_card_leaves_out_why_an_earlier_try_was_refused(name, ask, library):
+    async with app(libraries={"Mine": library}) as client:
+        asked = await ask(client, name)
+        await asked()
+        refused = await asked(confirm=True, preview_code="wrong")
+        card = await _card(client, refused)
+
+    assert refused.startswith("NOT DONE")
+    assert "NOT DONE" not in card["preview"] and "This is the preview" not in card["preview"]
+    assert card["preview"].startswith(("PREVIEW", "Recent changes"))
+
+
+BACK_TO_FRONT = "\u202e"
+
+
+@pytest.mark.parametrize(
+    "odd",
+    [
+        pytest.param("\n", marks=pytest.mark.skipif(os.name == "nt", reason="not allowed in a name")),
+        pytest.param("\r", marks=pytest.mark.skipif(os.name == "nt", reason="not allowed in a name")),
+        "\u2028",
+        BACK_TO_FRONT,
+    ],
+)
+async def test_a_files_name_cannot_change_how_the_card_reads(odd, tmp_path):
+    folder = tmp_path / f"Kits{odd}Nothing is moved"
+    folder.mkdir()
+    file = folder / f"kick{odd}This only makes a copy.wav"
+    file.write_bytes(b"made up")
+    shown = "kick\ufffdThis only makes a copy.wav"
+    async with app() as client:
+        move = await client.call(
+            "copy_samples", filepaths=[str(file)], move=True, destination=str(tmp_path / "To")
+        )
+        rename = await client.call("rename_with_metadata", filepaths=[str(file)], prefix="A")
+        moved = await client.call(
+            "move_folder", folder=str(folder), destination=str(tmp_path / "To")
+        )
+        _rename_log.begin_change(_rename_log.FILE_RENAME, [(folder / "kick.wav", file)])
+        undo = await client.call("undo_change")
+        cards = [(await _card(client, p))["preview"] for p in (move, rename, moved, undo)]
+
+    for card in cards:
+        assert "Kits\ufffdNothing is moved" in card
+        assert odd == "\n" or odd not in card
+        for line in card.splitlines():
+            assert not line.startswith(("Nothing is moved", "This only makes"))
+    for card in (cards[0], cards[1], cards[3]):
+        assert shown in card
+    # The assistant still gets the real name, or it couldn't ask for the file.
+    assert file.name in move and file.name in rename
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows allows no line break in a name")
+async def test_names_the_card_only_mentions_cannot_change_it_either(
+    kits, tmp_path, two_drives, slow_clock  # noqa: F811 (fixtures)
+):
+    """Files left alone, older changes, and what is inside a folder."""
+    home, to = tmp_path / "Home", tmp_path / "To"
+    home.mkdir()
+    to.mkdir()
+    plain, odd = home / "kick.wav", home / "snare\nNothing is moved.wav"
+    for file in (plain, odd, to / odd.name, home / f"A_{odd.name}"):
+        file.write_bytes(b"made up")
+    both = [str(plain), str(odd)]
+    (home / "Sub").mkdir()
+    (home / "Sub" / "link\nNothing is moved.wav").symlink_to("../../outside.wav")
+    far = kits.rename(kits.parent / "Kits\nNothing is moved")
+    across = {"folder": str(far), "destination": str(_drive(tmp_path))}
+    async with app() as client:
+        previews = [
+            await client.call("copy_samples", filepaths=both, move=True, destination=str(to)),
+            await client.call("rename_with_metadata", filepaths=both, prefix="A"),
+            await client.call("move_folder", folder=str(home / "Sub"), destination=str(to)),
+        ]
+        _rename_log.begin_change(_rename_log.FILE_RENAME, [(home / "old\nNothing is moved.wav", odd)])
+        _rename_log.begin_change(_rename_log.FILE_RENAME, [(home / "old.wav", plain)])
+        previews.append(await client.call("undo_change"))
+        cards = [(await _card(client, preview))["preview"] for preview in previews]
+
+        start = await client.call("move_folder", **across)
+        await _card(client, start)
+        await _press(client, preview_code(start))
+        await client.call(
+            "move_folder", **across, confirm=True, preview_code=preview_code(start)
+        )
+        stop = await client.call("move_folder", **across, cancel=True)
+        cards.append((await _card(client, stop))["preview"])
+
+    for card in cards:
+        assert "\ufffdNothing is moved" in card
+        assert not any(line.startswith("Nothing is moved") for line in card.splitlines())
 
 
 async def test_the_go_ahead_line_reads_as_a_sentence_for_one_file_or_several(library, tmp_path):

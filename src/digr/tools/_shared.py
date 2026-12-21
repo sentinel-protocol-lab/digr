@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import unicodedata
+from collections.abc import Iterable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -112,6 +113,8 @@ class ToolCall:
     held_back: str = ""
     turned_down: bool = False
     for_assistant: list[str] = field(default_factory=list)
+    # Names of files and folders in the preview that have a line break in them.
+    broken_names: set[str] = field(default_factory=set)
 
 
 # Set around every call the server answers; None when a tool is run directly.
@@ -397,6 +400,7 @@ def save_preview(
         del _previews[next(iter(_previews))]
     if call:
         call.preview_code = code
+        note_names(path for pair in changes for path in pair)
     return code
 
 
@@ -434,14 +438,39 @@ def ask_for_yes(code: str, then: str) -> str:
     )
 
 
+# What a file's name can hold that would change how the card reads: control
+# characters, line breaks, and the marks that turn text back to front. The line
+# feed isn't here, because Digr's own lines end with it.
+_ODD_CHARACTER = "\N{REPLACEMENT CHARACTER}"
+_ODD_CHARACTERS = {
+    c: _ODD_CHARACTER
+    for c in (
+        *range(0x09), *range(0x0B, 0x20), *range(0x7F, 0xA0), 0x2028, 0x2029,
+        *range(0x202A, 0x202F), *range(0x2066, 0x206A),
+    )
+}
+
+
+def note_names(paths: Iterable[Path | str]) -> None:
+    """Note the names a preview prints, so that one with a line break in it
+    can't add a line of its own to the card."""
+    if call := current_call.get():
+        for path in paths:
+            if "\n" in str(path):
+                call.broken_names.update(part for part in Path(path).parts if "\n" in part)
+
+
 def keep_card_text(call: ToolCall, reply: str) -> None:
     """Keep the preview a call printed, for its card: all of it but the lines
-    marked ``for_assistant``."""
+    marked ``for_assistant``, and with every odd character in a name showing."""
     preview = _previews.get(call.preview_code)
     if preview is None:
         return
     for lines in call.for_assistant:
         reply = reply.replace(lines, "")
+    for name in sorted(call.broken_names, key=len, reverse=True):
+        reply = reply.replace(name, name.replace("\n", _ODD_CHARACTER))
+    reply = reply.translate(_ODD_CHARACTERS)
     text = re.sub(r"\n{3,}", "\n\n", reply).strip("\n")
     _previews[call.preview_code] = preview._replace(text=text)
 
