@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from contextlib import asynccontextmanager
 
 import pytest
@@ -203,8 +204,8 @@ async def test_a_press_only_records_the_answer(kicks, tmp_path):
         again = await client.call("confirm_change", preview_code=code, go_ahead=False)
         shown_again = await _card(client, preview)
 
-    assert (too_early, first, again) == ("unusable", "approved", "unusable")
-    assert "already approved" in shown_again["error"]
+    assert (too_early, first, again) == ("unusable", "approved", "cancelled")
+    assert "already cancelled" in shown_again["error"]
     assert _paths(kicks) == before
     assert not (tmp_path / "To").exists()
 
@@ -249,14 +250,16 @@ def _press_in_another_digr(code: str, approved: bool) -> str:
 @pytest.mark.parametrize("approved", [True, False])
 def test_an_answer_given_in_another_digr_counts_here_once(approved):
     assert _rename_log.wait_for_answer("abcde", "this") == _rename_log.WAITING
+    # Twice, as when the first reply is lost: still one answer.
     assert _press_in_another_digr("abcde", approved) == "True"
-    assert _press_in_another_digr("abcde", approved) == "False"
+    assert _press_in_another_digr("abcde", approved) == "True"
 
     expected = _rename_log.APPROVED if approved else _rename_log.CANCELLED
     assert _rename_log.take_answer("abcde", "another preview") == ""
     assert _rename_log.take_answer("abcde", "this") == expected
     # A yes is used up. A no stays a no.
     assert _rename_log.take_answer("abcde", "this") == ("" if approved else expected)
+    assert _press_in_another_digr("abcde", True) == "False"
 
 
 def test_a_yes_left_by_an_older_preview_is_wiped_by_a_new_card():
@@ -267,7 +270,11 @@ def test_a_yes_left_by_an_older_preview_is_wiped_by_a_new_card():
     assert _rename_log.take_answer("abcde", "newer") == _rename_log.WAITING
 
 
-@pytest.mark.parametrize("content", ["", "not json", "[]", '{"abcde": "approved"}'])
+@pytest.mark.parametrize(
+    "content",
+    ["", "not json", "[]", '{"abcde": "approved"}', '{"abcde": ' * 100_000],
+    ids=["empty", "not json", "a list", "no entry", "nested too deep"],
+)
 def test_a_damaged_answers_file_holds_no_yes(content):
     _rename_log.card_answers_path().write_text(content)
 
@@ -275,6 +282,44 @@ def test_a_damaged_answers_file_holds_no_yes(content):
     assert _rename_log.answer_card("abcde", True) is False
     assert _rename_log.wait_for_answer("abcde", "this") == _rename_log.WAITING
     assert _rename_log.answer_card("abcde", True) is True
+
+
+def test_a_no_never_becomes_a_yes_and_a_used_yes_cannot_be_answered_again():
+    _rename_log.wait_for_answer("abcde", "this")
+    assert _rename_log.answer_card("abcde", False) is True
+    assert _rename_log.answer_card("abcde", True) is False
+    assert _rename_log.take_answer("abcde", "this") == _rename_log.CANCELLED
+
+    _rename_log.wait_for_answer("fghij", "that")
+    _rename_log.answer_card("fghij", True)
+    assert _rename_log.take_answer("fghij", "that") == _rename_log.APPROVED
+    assert _rename_log.answer_card("fghij", True) is False
+    assert _rename_log.answer_card("fghij", False) is False
+    assert _rename_log.take_answer("fghij", "that") == ""
+
+
+def _pressed(code, minutes_ago):
+    """Make a saved yes look as if it was pressed then; None leaves no time."""
+    answers = _rename_log._card_answers()
+    if minutes_ago is None:
+        del answers[code]["at"]
+    else:
+        answers[code]["at"] = time.time() - minutes_ago * 60
+    _rename_log.card_answers_path().write_text(json.dumps(answers))
+
+
+def test_an_answer_waits_its_turn_while_another_digr_is_writing(monkeypatch):
+    """The assistant's Digr and the card's must never write over each other."""
+    monkeypatch.setattr(_rename_log, "LOCK_SECONDS", 0.2)
+    _rename_log.wait_for_answer("abcde", "this")
+
+    with _rename_log._one_writer(), pytest.raises(_rename_log.HistoryError, match="busy"):
+        _rename_log.answer_card("abcde", True)
+    assert _rename_log.answer_card("abcde", True) is True
+
+    with _rename_log._one_writer(), pytest.raises(_rename_log.HistoryError, match="busy"):
+        _rename_log.take_answer("abcde", "this")
+    assert _rename_log.take_answer("abcde", "this") == _rename_log.APPROVED
 
 
 def test_only_the_newest_cards_are_kept():
@@ -475,6 +520,107 @@ async def test_a_yes_that_cannot_be_used_up_allows_nothing(ask, library, tmp_pat
 
         # The press still counts once the file can be written.
         assert "NOT DONE" not in await asked(confirm=True, preview_code=code)
+
+
+async def test_cancel_after_a_yes_whose_reply_was_lost_stops_the_change(ask, library, tmp_path):
+    async with app(libraries={"Mine": library}) as client:
+        asked = await ask(client, "copy_samples")
+        preview = await asked()
+        code = preview_code(preview)
+        before = _tree(tmp_path)
+        await _card(client, preview)
+
+        assert await _press(client, code) == "approved"
+        assert await _press(client, code, go_ahead=False) == "cancelled"
+        refused = await asked(confirm=True, preview_code=code)
+
+        assert 'the user pressed "Cancel" on its card' in refused
+        assert _tree(tmp_path) == before
+
+
+async def test_the_same_button_pressed_twice_still_allows_one_run(ask, library, tmp_path):
+    async with app(libraries={"Mine": library}) as client:
+        asked = await ask(client, "copy_samples")
+        preview = await asked()
+        code = preview_code(preview)
+        await _card(client, preview)
+
+        assert [await _press(client, code), await _press(client, code)] == ["approved"] * 2
+        assert "NOT DONE" not in await asked(confirm=True, preview_code=code)
+        assert await _press(client, code) == "unusable"
+        assert _rename_log._card_answers() == {}
+
+
+async def test_a_yes_still_counts_just_before_it_runs_out(ask, library):
+    async with app(libraries={"Mine": library}) as client:
+        asked = await ask(client, "copy_samples")
+        preview = await asked()
+        code = preview_code(preview)
+        await _card(client, preview)
+        await _press(client, code)
+        _pressed(code, minutes_ago=9.5)
+
+        assert "NOT DONE" not in await asked(confirm=True, preview_code=code)
+
+
+# Pressed in the future: the computer's clock was set back since.
+@pytest.mark.parametrize("minutes_ago", [10.5, 600, -5, None])
+async def test_a_yes_that_ran_out_needs_a_new_card(minutes_ago, ask, library, tmp_path):
+    async with app(libraries={"Mine": library}) as client:
+        asked = await ask(client, "copy_samples")
+        preview = await asked()
+        code = preview_code(preview)
+        before = _tree(tmp_path)
+        await _card(client, preview)
+        await _press(client, code)
+        _pressed(code, minutes_ago)
+
+        refused = await asked(confirm=True, preview_code=code)
+        assert "has run out: it lasts 10 minutes from the press" in refused
+        assert _tree(tmp_path) == before
+
+        # A new code, so the answered card isn't taken for one still waiting.
+        new = preview_code(refused)
+        assert new != code
+        assert "No preview is waiting" in (await _card(client, preview))["error"]
+        assert "button" in await _card(client, refused)
+        await _press(client, new)
+        assert "NOT DONE" not in await asked(confirm=True, preview_code=new)
+        assert _tree(tmp_path) != before
+
+
+def test_a_card_whose_yes_ran_out_can_be_shown_and_answered_again():
+    _rename_log.wait_for_answer("abcde", "this")
+    _rename_log.answer_card("abcde", True)
+    assert _rename_log.wait_for_answer("abcde", "this") == _rename_log.APPROVED
+    _pressed("abcde", minutes_ago=11)
+
+    assert _rename_log.wait_for_answer("abcde", "this") == _rename_log.WAITING
+    assert _rename_log.take_answer("abcde", "this") == _rename_log.WAITING
+
+
+async def test_a_cards_preview_needs_the_press_whichever_app_asks(library, tmp_path):
+    """Two apps can share one running Digr, and only one of them shows cards."""
+    move = {"filepaths": _paths(library), "move": True, "destination": str(tmp_path / "To")}
+    async with app(libraries={"Mine": library}) as client, app(cards=False) as other:
+        preview = await client.call("copy_samples", **move)
+        code = preview_code(preview)
+        await _card(client, preview)
+        before = _tree(tmp_path)
+
+        refused = await other.call("copy_samples", **move, confirm=True, preview_code=code)
+        assert "the user has not pressed the button on its card" in refused
+        assert _tree(tmp_path) == before
+
+        # Its own preview, asked about its own way. The card's still needs the press.
+        own = preview_code(refused)
+        assert own != code
+        assert "ask for their go-ahead" in refused
+        still = await other.call("copy_samples", **move, confirm=True, preview_code=code)
+        assert "has not pressed" in still
+        assert "NOT DONE" not in await other.call(
+            "copy_samples", **move, confirm=True, preview_code=own
+        )
 
 
 async def test_a_copy_needs_no_card(library, tmp_path):

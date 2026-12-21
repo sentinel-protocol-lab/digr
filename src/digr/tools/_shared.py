@@ -87,6 +87,9 @@ class Preview(NamedTuple):
     button: str = ""
     other: str = "Cancel"
     text: str = ""
+    # Made for an app that shows cards, so only a press on the card approves it,
+    # whichever app asks.
+    for_card: bool = False
 
     @property
     def promise(self) -> str:
@@ -378,7 +381,10 @@ def save_preview(
     ``button`` and ``other`` are what the card's two buttons say.
     """
     call = current_call.get()
-    preview = Preview(*_as_shown(action, changes, contents), button, other)
+    preview = Preview(
+        *_as_shown(action, changes, contents), button, other,
+        for_card=bool(call and call.shows_cards),
+    )
     code = _new_code()
     # The same preview printed again because its card has no yes keeps its code,
     # or the card already on screen would be answering for another one.
@@ -475,15 +481,19 @@ def _no_yes_on_the_card(code: str, shown: Preview) -> str:
     """Why the card doesn't allow this preview, or "" when it does.
 
     In an app that shows cards, the user's press is the only yes: a code alone
-    can come from the assistant. Elsewhere there is no card to ask.
+    can come from the assistant. The same goes for a preview made for such an
+    app, whichever app asks. Elsewhere there is no card to ask.
     """
-    call = current_call.get()
-    if call is None or not call.shows_cards:
+    call = current_call.get() or ToolCall()
+    if not call.shows_cards and not shown.for_card:
         return ""
     # Imported here because that module needs this one first.
     from . import _rename_log
 
-    call.held_back = code
+    # Only where the card is on screen. An app without cards gets a preview of
+    # its own, with its own code, and asks the user itself.
+    if call.shows_cards:
+        call.held_back = code
     try:
         answer = _rename_log.take_answer(code, shown.promise)
     except (_rename_log.HistoryError, OSError) as e:
@@ -494,6 +504,15 @@ def _no_yes_on_the_card(code: str, shown: Preview) -> str:
     if answer == _rename_log.CANCELLED:
         call.turned_down = True
         return f'the user pressed "{shown.other}" on its card'
+    if answer == _rename_log.RAN_OUT:
+        # A new code for the preview that follows: with the old one, the
+        # assistant could take the answered card for one still waiting.
+        call.held_back = ""
+        del _previews[code]
+        return (
+            "the user's yes has run out: it lasts "
+            f"{_rename_log.YES_LASTS_MINUTES} minutes from the press"
+        )
     return "the user has not pressed the button on its card"
 
 

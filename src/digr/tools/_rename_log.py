@@ -453,9 +453,15 @@ def forget_folder_job(code: str) -> None:
 CARD_ANSWERS_FILENAME = "card_answers.json"
 MAX_CARD_ANSWERS = 50
 
+# How long a yes waits to be used, counted from the press: long enough to answer
+# the app's own question and for a big rename to listen to its files again, short
+# enough that the assistant can't use one the user has forgotten.
+YES_LASTS_MINUTES = 10
+
 WAITING = "waiting"
 APPROVED = "approved"
 CANCELLED = "cancelled"
+RAN_OUT = "ran out"
 
 
 def card_answers_path() -> Path:
@@ -467,7 +473,7 @@ def _card_answers() -> dict[str, dict]:
     read holds no yes, so it counts as empty."""
     try:
         answers = json.loads(card_answers_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     if not isinstance(answers, dict):
         return {}
@@ -483,6 +489,17 @@ def _save_card_answers(answers: dict[str, dict]) -> None:
         pass
 
 
+def _ran_out(entry: dict) -> bool:
+    """True for a yes too old to use, or whose age can't be told: no time was
+    saved with it, or the computer's clock has been set back since."""
+    if entry.get("answer") != APPROVED:
+        return False
+    pressed = entry.get("at")
+    if not isinstance(pressed, (int, float)):
+        return True
+    return not 0 <= time.time() - pressed <= YES_LASTS_MINUTES * 60
+
+
 def wait_for_answer(code: str, promise: str) -> str:
     """Note that a card is being shown. Returns ``WAITING``, or the answer when
     this very preview already has one: showing its card again can't undo it.
@@ -493,7 +510,8 @@ def wait_for_answer(code: str, promise: str) -> str:
     with _one_writer():
         answers = _card_answers()
         entry = answers.pop(code, {})
-        if entry.get("promise") == promise and entry.get("answer") in (APPROVED, CANCELLED):
+        answered = entry.get("answer") in (APPROVED, CANCELLED) and not _ran_out(entry)
+        if entry.get("promise") == promise and answered:
             return entry["answer"]
         answers[code] = {"promise": promise, "answer": WAITING}
         for old in list(answers)[: max(0, len(answers) - MAX_CARD_ANSWERS)]:
@@ -503,26 +521,37 @@ def wait_for_answer(code: str, promise: str) -> str:
 
 
 def answer_card(code: str, approved: bool) -> bool:
-    """Leave the user's answer. False when no card is waiting for one."""
+    """Leave the user's answer. False when the card can't take it any more.
+
+    The buttons stay on the card when Digr's reply gets lost, so a second press
+    can follow one that was saved. The same answer is taken again, and a no
+    replaces a yes that hasn't been used. A no never becomes a yes, and a used
+    yes is gone from the file, so there is nothing left to answer.
+    """
     with _one_writer():
         answers = _card_answers()
         entry = answers.get(code, {})
-        if entry.get("answer") != WAITING:
+        if entry.get("answer") == CANCELLED:
+            return not approved
+        if entry.get("answer") not in (WAITING, APPROVED):
             return False
         entry["answer"] = APPROVED if approved else CANCELLED
+        entry["at"] = time.time()
         _save_card_answers(answers)
     return True
 
 
 def take_answer(code: str, promise: str) -> str:
     """The user's answer to this preview's card, "" when no card was shown.
-    A yes is used up here, so one press allows one run."""
+    A yes is used up here, so one press allows one run. One that waited too long
+    is wiped and comes back as ``RAN_OUT``."""
     with _one_writer():
         answers = _card_answers()
         entry = answers.get(code, {})
         if entry.get("promise") != promise:
             return ""
+        ran_out = _ran_out(entry)
         if entry.get("answer") == APPROVED:
             del answers[code]
             _save_card_answers(answers)
-        return entry.get("answer", "")
+        return RAN_OUT if ran_out else entry.get("answer", "")
