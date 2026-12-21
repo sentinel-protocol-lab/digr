@@ -20,6 +20,7 @@ import mido
 import pytest
 from mcp.client import Client, advertise
 from mcp.server.apps import APP_MIME_TYPE, EXTENSION_ID
+from mcp_types import CallToolResult, TextContent
 
 from digr import __version__
 from digr.config import Config
@@ -308,6 +309,29 @@ async def test_a_damaged_file_counts_as_empty(github, damaged):
     assert len(github.requests) == 1
 
 
+async def test_a_file_that_is_busy_is_left_alone(github, monkeypatch, capfd):
+    """Counted as empty, it would be written over, and the user told again."""
+    known = {"asked_at": NOW - 2 * DAY, "latest": "1.4.0", "told_version": "1.4.0", "told_at": NOW}
+    _known(**known)
+    path = _updates.updates_path()
+    real = type(path).read_text
+
+    def busy(self, *args, **kwargs):
+        if self == path:
+            raise PermissionError(13, "Permission denied")
+        return real(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(path), "read_text", busy)
+        assert (await _look()).startswith("No sample libraries configured")
+    assert github.requests == []
+    assert _saved() == known
+    assert "digr update-check" in capfd.readouterr().err
+
+    assert "available" not in await _look()
+    assert len(github.requests) == 1
+
+
 def _cannot_save(path, content):
     raise PermissionError(13, "Permission denied")
 
@@ -470,18 +494,24 @@ async def test_a_github_that_never_answers_holds_nothing_up(github, clock, monke
         monkeypatch.setattr(
             _updates, "LATEST_RELEASE", f"http://127.0.0.1:{silent.getsockname()[1]}/latest"
         )
+        silent.settimeout(5)
         async with app() as client:
             await client.call("list_libraries")
             question = _updates._question
+            # Digr has reached it, so from here on it is waiting for an answer.
+            line, _ = silent.accept()
             # Even a day later there is never a second question beside the first.
             clock.now = NOW + DAY
+            started = time.monotonic()
             await client.call("list_libraries")
 
             # Both replies are back and the question is still waiting.
+            assert time.monotonic() - started < _updates.STEP_SECONDS / 2
             assert question.is_alive()
             assert question.daemon
             assert _updates._question is question
-    question.join(_updates.STEP_SECONDS + 5)
+        question.join(_updates.STEP_SECONDS + 5)
+        line.close()
     assert not question.is_alive()
 
 
@@ -517,6 +547,23 @@ async def test_trouble_in_the_notice_never_costs_the_reply(github, monkeypatch):
     monkeypatch.setattr(_updates, "updates_path", broken)
 
     assert (await _look()).startswith("No sample libraries configured")
+
+
+async def test_nor_does_a_log_that_cannot_be_written_to(github, monkeypatch):
+    class ClosedLog:
+        def write(self, text):
+            raise ValueError("I/O operation on closed file")
+
+        flush = close = lambda self: None
+
+    _known(asked_at=NOW, latest="1.4.0")
+    monkeypatch.setattr(_rename_log, "_replace_file", _cannot_save)
+    result = CallToolResult(content=[TextContent(type="text", text="The answer.")])
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stderr", ClosedLog())
+        _updates.add_notice("list_libraries", result)
+
+    assert result.content[0].text == "The answer."
 
 
 # ---------------------------------------------------------------------------

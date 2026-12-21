@@ -63,6 +63,7 @@ def test_a_missing_or_empty_entry_stops_the_build(version, monkeypatch, tmp_path
     changelog = tmp_path / "CHANGELOG.md"
     changelog.write_text(CHANGELOG, encoding="utf-8")
     monkeypatch.setattr(release_notes, "CHANGELOG", changelog)
+    monkeypatch.setattr(release_notes, "VERSION_FILES", ())
 
     assert release_notes.main([version]) == 1
     printed = capsys.readouterr()
@@ -71,3 +72,43 @@ def test_a_missing_or_empty_entry_stops_the_build(version, monkeypatch, tmp_path
 
     assert release_notes.main(["1.1.0"]) == 0
     assert capsys.readouterr().out.startswith("### Added\n- One.")
+
+
+@pytest.mark.parametrize("forgotten", ["pyproject.toml", "__init__.py", None])
+def test_a_tag_that_is_not_the_version_in_the_code_stops_the_build(
+    forgotten, monkeypatch, tmp_path, capsys
+):
+    files = []
+    for real in release_notes.VERSION_FILES:
+        text = real.read_text(encoding="utf-8")
+        wanted = "1.0.0" if real.name == forgotten else "1.1.0"
+        assert text.count(f'"{__version__}"') == 1
+        copy = tmp_path / real.name
+        copy.write_text(text.replace(f'"{__version__}"', f'"{wanted}"'), encoding="utf-8")
+        files.append(copy)
+    changelog = tmp_path / "CHANGELOG.md"
+    changelog.write_text(CHANGELOG, encoding="utf-8")
+    monkeypatch.setattr(release_notes, "CHANGELOG", changelog)
+    monkeypatch.setattr(release_notes, "VERSION_FILES", tuple(files))
+
+    stopped = release_notes.main(["1.1.0"])
+    printed = capsys.readouterr()
+
+    if forgotten:
+        assert stopped == 1
+        assert printed.out == ""
+        assert f"the release is 1.1.0, but {forgotten} says 1.0.0" in printed.err
+    else:
+        assert stopped == 0
+
+
+def test_a_code_file_without_a_version_stops_the_build(monkeypatch, tmp_path):
+    (tmp_path / "__init__.py").write_text("", encoding="utf-8")
+    monkeypatch.setattr(release_notes, "VERSION_FILES", (tmp_path / "__init__.py",))
+
+    with pytest.raises(ValueError, match="__init__.py says nothing"):
+        release_notes.check_version("1.1.0")
+
+
+def test_the_version_in_the_code_today_passes():
+    release_notes.check_version(__version__)

@@ -71,8 +71,13 @@ def no_internet(monkeypatch):
     Looking up a name counts as an attempt, because that asks another computer.
 
     The setting also covers other Digrs a test starts, which the refusal can't.
+    Proxies are ignored: one on this computer would carry a request out unseen.
+    Not covered: on Windows, asyncio connects to a bare number address without
+    passing through here.
     """
     monkeypatch.setenv("DIGR_UPDATE_CHECK", "0")
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.setenv(name, "*")
     attempts = []
 
     def refusing(real, address_in):
@@ -92,8 +97,16 @@ def no_internet(monkeypatch):
         socket, "getaddrinfo",
         refusing(socket.getaddrinfo, lambda host, port, *rest, **named: (host, port)),
     )
+    for name in ("gethostbyname", "gethostbyname_ex", "gethostbyaddr"):
+        monkeypatch.setattr(
+            socket, name, refusing(getattr(socket, name), lambda host: (host, None))
+        )
     monkeypatch.setattr(
-        socket, "gethostbyname", refusing(socket.gethostbyname, lambda host: (host, None))
+        socket, "getnameinfo", refusing(socket.getnameinfo, lambda address, flags: address)
+    )
+    # The address comes last, after the data and sometimes some flags.
+    monkeypatch.setattr(
+        socket.socket, "sendto", refusing(socket.socket.sendto, lambda *args: args[-1])
     )
     yield attempts
     if attempts:

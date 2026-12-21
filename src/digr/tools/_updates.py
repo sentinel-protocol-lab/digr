@@ -5,8 +5,8 @@ released version. When that is newer than this one, a line is added to a reply,
 once a week until the user updates.
 
 The question runs in the background and its answer waits for a later reply, so
-no reply is ever held up. Nothing about the user is sent, and only a version
-number is taken from the answer: the line and its link are written here.
+no reply ever waits for GitHub. Nothing about the user is sent, and only a
+version number is taken from the answer: the line and its link are written here.
 
 ``DIGR_UPDATE_CHECK=0`` switches it all off.
 """
@@ -89,10 +89,14 @@ def _within(at, seconds: float) -> bool:
 
 
 def _saved() -> dict:
-    """What is known so far. A file that can't be read counts as empty."""
+    """What is known so far. A missing or damaged file counts as empty.
+
+    Raises OSError for one that is there and can't be read, such as one another
+    program is holding: counted as empty, the next save would wipe it.
+    """
     try:
         saved = json.loads(updates_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
+    except (FileNotFoundError, ValueError, RecursionError):
         return {}
     return saved if isinstance(saved, dict) else {}
 
@@ -108,8 +112,12 @@ def _save(**changes) -> None:
 
 
 def _log(message: str) -> None:
-    """One short line in the app's log, which is where stderr goes."""
-    print(f"[digr update-check] {' '.join(message.split())[:300]}", file=sys.stderr, flush=True)
+    """One short line in the app's log, which is where stderr goes. A log that
+    can't be written to is no reason to lose a reply."""
+    try:
+        print(f"[digr update-check] {' '.join(message.split())[:300]}", file=sys.stderr, flush=True)
+    except Exception:
+        pass
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):

@@ -60,7 +60,7 @@ Digr doesn't update itself. At most once a day, while you're using it, Digr asks
 
 To update, download the new version from the [releases page](https://github.com/sentinel-protocol-lab/digr/releases/latest) and install it the same way you did the first time. Your library folders and settings are kept.
 
-To switch the check off in Claude Desktop, go to **Settings** → **Extensions** → **Digr** and turn off "Check for new versions". If you installed Digr another way, set `DIGR_UPDATE_CHECK=0` in its environment settings.
+To switch the check off in Claude Desktop, go to **Settings** → **Extensions** → **Digr** and turn off "Check for new versions". If you installed Digr another way, set `DIGR_UPDATE_CHECK=0` in its environment settings. Each installed copy has its own switch.
 
 ## Configuration
 

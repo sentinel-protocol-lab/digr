@@ -28,7 +28,8 @@ jobs:
         id: version
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
 
-      # Fails, and so stops the release, when CHANGELOG.md has no entry for it.
+      # Fails, and so stops the release, when CHANGELOG.md has no entry for it or
+      # the tag isn't the version in the code.
       - name: Get what's new from the changelog
         id: changelog
         env:
