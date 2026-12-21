@@ -33,11 +33,13 @@ from . import _shared
 from ._shared import (
     SAMPLE_SUFFIXES,
     Place,
+    ask_for_yes,
     audio_warming_message,
     check_destination,
     choose_place,
     copy_or_move,
     file_state,
+    for_assistant,
     get_libraries,
     get_saved_list,
     identify_library,
@@ -311,7 +313,8 @@ def _turned_down(reason: str, done: str) -> str:
     """What goes above the preview that is shown instead of doing the work."""
     if not reason:
         return ""
-    return (
+    # About the attempt before, so not for the card of the new preview.
+    return for_assistant(
         f"NOT DONE: nothing was {done}, because {reason}. "
         "This is the preview of what would happen now.\n\n"
     )
@@ -482,8 +485,13 @@ def _notes(outcome: _Outcome, dest_path: Path, preview: bool = False) -> str:
     ) + _name_list(left, left_alone)
 
 
-def _approval_lines(action: str, changes: list[tuple[Path, Path]], doing: str = "") -> str:
-    """What the user needs to know before a yes, and the code that carries it."""
+def _approval_lines(
+    action: str, changes: list[tuple[Path, Path]], what: str, doing: str = "", button: str = ""
+) -> str:
+    """What the user needs to know before a yes, and the code that carries it.
+
+    ``what`` ends the instruction to go ahead: "them", "these 3 files".
+    """
     doing = doing or ("Moving" if action == "move" else "Renaming")
     text = ""
     if changes:
@@ -497,10 +505,10 @@ def _approval_lines(action: str, changes: list[tuple[Path, Path]], doing: str = 
             f"({', '.join(programs)}). {doing} them can break it, and any project that "
             "uses them. Copying is safe."
         )
-    return text + (
-        f"\n\nPreview code: {save_preview(action, changes)}\n"
-        "ACTION REQUIRED: Show the user this preview and ask for their go-ahead. Only after "
-        f"they say yes, call again with confirm=true and this preview_code to {action} "
+    files = f"{len(changes)} file{'' if len(changes) == 1 else 's'}"
+    code = save_preview(action, changes, button=button or f"{action.capitalize()} {files}")
+    return text + "\n\n" + ask_for_yes(
+        code, f"call again with confirm=true and this preview_code to {action} {what}."
     )
 
 
@@ -592,8 +600,8 @@ def _what_next(plan: _Outcome, move: bool) -> str:
     warnings = _warnings(plan, move)
     if not move:
         return warnings + "\nACTION REQUIRED: Call again with confirm=true to execute this copy."
-    return warnings + _approval_lines("move", plan.changes) + (
-        "them.\nWARNING: This will PERMANENTLY MOVE files -- originals will be deleted!"
+    return warnings + _approval_lines("move", plan.changes, "them") + (
+        "\nWARNING: This will PERMANENTLY MOVE files -- originals will be deleted!"
     )
 
 
@@ -682,8 +690,8 @@ async def collect_samples(
             # Saved as printed, so a number picked from this list means the file
             # beside it and not one from an earlier search.
             code = set_last_search_results(matches, f"files found for '{keyword}'")
-            result += (
-                f"\n{code_line(code)}\n"
+            result += "\n" + for_assistant(
+                f"{code_line(code)}\n"
                 "To take only some of these, use collect_search_results with their "
                 "numbers and this code. They go straight into the destination folder.\n"
             )
@@ -1182,7 +1190,7 @@ async def rename_with_metadata(
         if not changes:
             return result + "Nothing to rename."
         result += PROJECTS_LINE.format(these="these files", them="them", change="rename") + "\n\n"
-        result += _approval_lines("rename", changes).lstrip("\n") + f"these {len(changes)} files."
+        result += _approval_lines("rename", changes, f"these {len(changes)} files").lstrip("\n")
         result += "\nThis will modify filenames permanently."
         return result
 

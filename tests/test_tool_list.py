@@ -12,11 +12,11 @@ MANIFEST = Path(__file__).resolve().parents[1] / "manifest.json"
 
 
 @pytest.mark.asyncio
-async def test_tool_count_is_17_and_manifest_json_matches_the_server():
+async def test_tool_count_is_19_and_manifest_json_matches_the_server():
     served = {tool.name for tool in await create_server().list_tools()}
     listed = [tool["name"] for tool in json.loads(MANIFEST.read_text())["tools"]]
 
-    assert len(served) == 17
+    assert len(served) == 19
     assert len(listed) == len(set(listed))
     assert set(listed) == served
 

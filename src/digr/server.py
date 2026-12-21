@@ -17,6 +17,7 @@ from .tools.browse import (
     list_libraries,
     remove_library,
 )
+from .tools.confirm_card import confirm_card
 from .tools.folders import move_folder
 from .tools.organize import (
     collect_samples,
@@ -85,6 +86,7 @@ def create_server(config: Config | None = None) -> MCPServer:
     mcp = MCPServer(
         "digr",
         lifespan=_audio_warmup_lifespan,
+        extensions=[confirm_card()],
         instructions=(
             "MCP server for searching, analyzing, and organizing audio sample libraries.\n\n"
             "SETUP:\n"

@@ -6,6 +6,7 @@ import heapq
 import json
 import ntpath
 import os
+import re
 import secrets
 import shutil
 import string
@@ -13,6 +14,7 @@ import sys
 import threading
 import time
 import unicodedata
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
@@ -73,8 +75,38 @@ _CODE_LENGTH = 5
 # Moving and renaming change the user's own files, so neither happens without
 # the code its preview printed. Each code stands for exactly what that preview
 # showed, and works once. Oldest first.
-_previews: dict[str, tuple] = {}
 MAX_PREVIEWS = 50
+
+
+class Preview(NamedTuple):
+    """What a preview's code stands for, and what its card shows."""
+
+    action: str
+    changes: tuple
+    inside: str
+    button: str = ""
+    other: str = "Cancel"
+    text: str = ""
+
+    @property
+    def promise(self) -> str:
+        """One digest of everything the yes covers."""
+        return _fingerprint((self.action, self.changes, self.inside))
+
+
+_previews: dict[str, Preview] = {}
+
+
+@dataclass
+class ToolCall:
+    """What Digr knows about the tool call it is answering."""
+
+    preview_code: str = ""
+    for_assistant: list[str] = field(default_factory=list)
+
+
+# Set around every call the server answers; None when a tool is run directly.
+current_call: ContextVar[ToolCall | None] = ContextVar("digr_tool_call", default=None)
 
 # Where programs are usually installed. Going by place and not by product means
 # no program has to be known by name. ProgramData is where many Windows programs
@@ -332,14 +364,57 @@ def _fingerprint(contents: tuple) -> str:
 
 
 def save_preview(
-    action: str, changes: list[tuple[Path, Path]], contents: tuple = ()
+    action: str, changes: list[tuple[Path, Path]], contents: tuple = (),
+    button: str = "", other: str = "Cancel",
 ) -> str:
-    """Remember what a preview showed and return the code that approves it."""
+    """Remember what a preview showed and return the code that approves it.
+
+    ``button`` and ``other`` are what the card's two buttons say.
+    """
     code = _new_code()
-    _previews[code] = _as_shown(action, changes, contents)
+    _previews[code] = Preview(*_as_shown(action, changes, contents), button, other)
     while len(_previews) > MAX_PREVIEWS:
         del _previews[next(iter(_previews))]
+    if call := current_call.get():
+        call.preview_code = code
     return code
+
+
+def for_assistant(text: str) -> str:
+    """The same text, noted as one the card leaves out: codes and instructions
+    mean nothing to a user looking at a button."""
+    if call := current_call.get():
+        call.for_assistant.append(text)
+    return text
+
+
+def ask_for_yes(code: str, then: str) -> str:
+    """The lines that ask for the user's yes, and the code that carries it.
+
+    ``then`` says how to go ahead: "call again with confirm=true and ...".
+    """
+    return for_assistant(
+        f"Preview code: {code}\n"
+        "ACTION REQUIRED: Show the user this preview and ask for their go-ahead. Only after "
+        f"they say yes, {then}"
+    )
+
+
+def keep_card_text(call: ToolCall, reply: str) -> None:
+    """Keep the preview a call printed, for its card: all of it but the lines
+    marked ``for_assistant``."""
+    preview = _previews.get(call.preview_code)
+    if preview is None:
+        return
+    for lines in call.for_assistant:
+        reply = reply.replace(lines, "")
+    text = re.sub(r"\n{3,}", "\n\n", reply).strip("\n")
+    _previews[call.preview_code] = preview._replace(text=text)
+
+
+def get_preview(code: str) -> Preview | None:
+    """The preview waiting under ``code``, or None."""
+    return _previews.get(code.strip().lower())
 
 
 def why_not_approved(
@@ -357,7 +432,7 @@ def why_not_approved(
     shown = _previews[code]
     if shown[:2] != _as_shown(action, changes)[:2]:
         return "the files, their new places or their names are not the ones in that preview"
-    if shown[2] != _fingerprint(contents):
+    if shown.inside != _fingerprint(contents):
         return "something inside the folder was added, removed or changed since that preview"
     del _previews[code]
     return ""

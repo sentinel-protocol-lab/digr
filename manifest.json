@@ -78,6 +78,14 @@
       "description": "Move or rename a whole folder, to another drive in steps"
     },
     {
+      "name": "show_confirmation_card",
+      "description": "Show a preview as a card with buttons, so the user can approve or cancel it"
+    },
+    {
+      "name": "confirm_change",
+      "description": "Record the user's press on the card (used by the card's own buttons)"
+    },
+    {
       "name": "add_library",
       "description": "Add a sample library path at runtime"
     },

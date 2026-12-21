@@ -441,3 +441,88 @@ def forget_folder_job(code: str) -> None:
         if code in jobs:
             del jobs[code]
             _replace_file(folder_jobs_path(), json.dumps(jobs))
+
+
+# ---------------------------------------------------------------------------
+# Answers from the confirmation card
+# ---------------------------------------------------------------------------
+
+# An app can run two Digrs at once: the assistant talks to one and the card's
+# buttons to the other. So the user's answer is left here, where both can read
+# it. Nothing in it needs keeping: the previews it is about are in memory.
+CARD_ANSWERS_FILENAME = "card_answers.json"
+MAX_CARD_ANSWERS = 50
+
+WAITING = "waiting"
+APPROVED = "approved"
+CANCELLED = "cancelled"
+
+
+def card_answers_path() -> Path:
+    return default_config_dir() / CARD_ANSWERS_FILENAME
+
+
+def _card_answers() -> dict[str, dict]:
+    """Every card shown and its answer, oldest first. A file that can't be
+    read holds no yes, so it counts as empty."""
+    try:
+        answers = json.loads(card_answers_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(answers, dict):
+        return {}
+    return {code: entry for code, entry in answers.items() if isinstance(entry, dict)}
+
+
+def _save_card_answers(answers: dict[str, dict]) -> None:
+    try:
+        _replace_file(card_answers_path(), json.dumps(answers))
+    except UnconfirmedSave:
+        # Swapped in, which is all that is asked here: after a crash the
+        # previews are gone, and an answer means nothing without its preview.
+        pass
+
+
+def wait_for_answer(code: str, promise: str) -> str:
+    """Note that a card is being shown. Returns ``WAITING``, or the answer when
+    this very preview already has one: showing its card again can't undo it.
+
+    ``promise`` is what the preview covers. Another Digr can come up with the
+    same code, and its yes must never count for this preview.
+    """
+    with _one_writer():
+        answers = _card_answers()
+        entry = answers.pop(code, {})
+        if entry.get("promise") == promise and entry.get("answer") in (APPROVED, CANCELLED):
+            return entry["answer"]
+        answers[code] = {"promise": promise, "answer": WAITING}
+        for old in list(answers)[: max(0, len(answers) - MAX_CARD_ANSWERS)]:
+            del answers[old]
+        _save_card_answers(answers)
+    return WAITING
+
+
+def answer_card(code: str, approved: bool) -> bool:
+    """Leave the user's answer. False when no card is waiting for one."""
+    with _one_writer():
+        answers = _card_answers()
+        entry = answers.get(code, {})
+        if entry.get("answer") != WAITING:
+            return False
+        entry["answer"] = APPROVED if approved else CANCELLED
+        _save_card_answers(answers)
+    return True
+
+
+def take_answer(code: str, promise: str) -> str:
+    """The user's answer to this preview's card, "" when no card was shown.
+    A yes is used up here, so one press allows one run."""
+    with _one_writer():
+        answers = _card_answers()
+        entry = answers.get(code, {})
+        if entry.get("promise") != promise:
+            return ""
+        if entry.get("answer") == APPROVED:
+            del answers[code]
+            _save_card_answers(answers)
+        return entry.get("answer", "")

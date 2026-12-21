@@ -220,15 +220,13 @@ async def undo_change(
             return result + "Nothing can be restored from this change now."
         if not restores:
             # Still a yes to ask for: removing them is what stops undo getting stuck.
-            return result + _approval_lines(action, []).lstrip("\n") + (
-                "remove these from the history."
-            )
+            return result + _approval_lines(
+                action, [], "remove these from the history", button="Remove from the history"
+            ).lstrip("\n")
         doing = "Renaming" if kind == FILE_RENAME else "Moving"
-        return (
-            result
-            + _approval_lines(action, restores, doing=doing).lstrip("\n")
-            + f"these {len(restores)} file(s) back."
-        )
+        return result + _approval_lines(
+            action, restores, f"these {len(restores)} file(s) back", doing, "Undo this change"
+        ).lstrip("\n")
 
     restored = 0
     errors: list[str] = []
