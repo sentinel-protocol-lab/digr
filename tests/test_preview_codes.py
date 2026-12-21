@@ -237,11 +237,12 @@ async def test_a_twin_from_another_folder_needs_its_own_preview(library, tmp_pat
 
 
 @pytest.mark.asyncio
-async def test_a_move_preview_warns_that_the_originals_go(library, tmp_path):
+async def test_a_move_preview_warns_that_the_files_leave_their_folders(library, tmp_path):
     kick, dest = str(library / "Pack" / "kick_a.wav"), str(tmp_path / "dest")
 
-    assert "originals will be deleted" in await copy_samples([kick], dest, move=True)
-    assert "originals will be deleted" not in await copy_samples([kick], dest)
+    warning = "This moves the files out of their current folders. Digr can undo it."
+    assert warning in await copy_samples([kick], dest, move=True)
+    assert warning not in await copy_samples([kick], dest)
 
 
 @pytest.mark.asyncio

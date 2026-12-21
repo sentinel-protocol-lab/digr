@@ -534,3 +534,36 @@ async def test_an_unfinished_folder_move_carries_on_without_a_card_but_is_not_re
     assert 'the user pressed "Keep it" on its card' in kept
     assert _job_code(started)
     assert "Moved the folder" in reply
+
+
+# ---------------------------------------------------------------------------
+# What the user and the assistant are told
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", CHANGES)
+async def test_with_cards_every_preview_sends_the_assistant_to_the_card(name, ask, library):
+    async with app(libraries={"Mine": library}) as client:
+        preview = await (await ask(client, name))()
+        instructions = client.instructions
+
+    assert "ACTION REQUIRED: Call show_confirmation_card with this preview_code" in preview
+    assert "not a yes in the chat" in preview
+    assert "ask for their go-ahead" not in preview
+    assert "When a preview says to call show_confirmation_card, do that" in instructions
+
+
+async def test_the_card_says_what_the_change_does_and_that_it_can_be_undone(library, ask):
+    async with app(libraries={"Mine": library}) as client:
+        shown = {
+            name: (await _card(client, await (await ask(client, name))()))["preview"]
+            for name in ("copy_samples", "rename_with_metadata", "move_folder")
+        }
+
+    moved = "This moves the files out of their current folders. Digr can undo it."
+    renamed = "This changes the names of the files. Digr can undo it."
+    assert shown["copy_samples"].endswith(moved)
+    assert shown["rename_with_metadata"].endswith(renamed)
+    assert "may not find them after the move.\n" in shown["copy_samples"]
+    assert "may not find them after the rename.\n" in shown["rename_with_metadata"]
+    assert shown["move_folder"].endswith("may not find them after the move.")

@@ -2,13 +2,15 @@
 stores and installers read, must agree."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 from digr.server import create_server
 
-MANIFEST = Path(__file__).resolve().parents[1] / "manifest.json"
+ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = ROOT / "manifest.json"
 
 
 @pytest.mark.asyncio
@@ -19,6 +21,13 @@ async def test_tool_count_is_19_and_manifest_json_matches_the_server():
     assert len(served) == 19
     assert len(listed) == len(set(listed))
     assert set(listed) == served
+
+
+@pytest.mark.asyncio
+async def test_the_windows_installer_gives_the_right_number_of_tools():
+    said = re.findall(r"(\d+) tools available", (ROOT / "install.ps1").read_text(encoding="utf-8"))
+
+    assert said == [str(len(await create_server().list_tools()))]
 
 
 @pytest.mark.asyncio

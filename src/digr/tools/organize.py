@@ -523,10 +523,7 @@ LEFTOVERS_HEADING = (
 )
 
 # Said before every move or rename of files a project could be using.
-PROJECTS_LINE = (
-    "Projects that use {these} may not find {them} after the {change}: the "
-    "project still looks in the old place."
-)
+PROJECTS_LINE = "Projects that use {these} may not find {them} after the {change}."
 
 
 def _left_alone_line(plan: _Outcome) -> str:
@@ -601,7 +598,7 @@ def _what_next(plan: _Outcome, move: bool) -> str:
     if not move:
         return warnings + "\nACTION REQUIRED: Call again with confirm=true to execute this copy."
     return warnings + _approval_lines("move", plan.changes, "them") + (
-        "\nWARNING: This will PERMANENTLY MOVE files -- originals will be deleted!"
+        "\nThis moves the files out of their current folders. Digr can undo it."
     )
 
 
@@ -1191,7 +1188,7 @@ async def rename_with_metadata(
             return result + "Nothing to rename."
         result += PROJECTS_LINE.format(these="these files", them="them", change="rename") + "\n\n"
         result += _approval_lines("rename", changes, f"these {len(changes)} files").lstrip("\n")
-        result += "\nThis will modify filenames permanently."
+        result += "\nThis changes the names of the files. Digr can undo it."
         return result
 
     # Execute mode. Written down before the first file changes, so no rename
