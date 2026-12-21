@@ -426,8 +426,13 @@ async def test_a_cancelled_change_never_runs(name, ask, library, tmp_path):
         assert "already cancelled" in (await _card(client, preview))["error"]
         assert _tree(tmp_path) == before
 
-        # Asked for again, it gets a card of its own.
-        assert preview_code(await asked()) != code
+        # Asked for again, it gets a card of its own, and the old no doesn't count.
+        again = await asked()
+        assert preview_code(again) != code
+        await _card(client, again)
+        assert await _press(client, preview_code(again)) == "approved"
+        assert "NOT DONE" not in await asked(confirm=True, preview_code=preview_code(again))
+        assert _tree(tmp_path) != before
 
 
 async def test_a_file_changed_after_the_preview_is_not_moved_by_a_press(ask, library, tmp_path):
@@ -442,7 +447,7 @@ async def test_a_file_changed_after_the_preview_is_not_moved_by_a_press(ask, lib
 
         refused = await asked(confirm=True, preview_code=code)
 
-        assert "are not the ones in that preview" in refused
+        assert "are not the ones in that preview, or a file was edited since" in refused
         # What would happen now is a new preview, and the old press isn't its yes.
         assert preview_code(refused) != code
         again = await asked(confirm=True, preview_code=preview_code(refused))
@@ -567,3 +572,27 @@ async def test_the_card_says_what_the_change_does_and_that_it_can_be_undone(libr
     assert "may not find them after the move.\n" in shown["copy_samples"]
     assert "may not find them after the rename.\n" in shown["rename_with_metadata"]
     assert shown["move_folder"].endswith("may not find them after the move.")
+
+
+async def test_the_go_ahead_line_reads_as_a_sentence_for_one_file_or_several(library, tmp_path):
+    kick, deep = library / "kick 01.wav", library / "Deep"
+
+    async def ending(client, tool, **arguments):
+        preview = await client.call(tool, **arguments)
+        (last,) = [line for line in preview.splitlines() if "ACTION REQUIRED" in line]
+        return last.split("this preview_code to ")[1]
+
+    async with app(libraries={"Mine": library}) as client:
+        rename = {"tool": "rename_with_metadata", "prefix": "A"}
+        assert await ending(client, **rename, filepaths=[str(kick)]) == "rename this file."
+        assert await ending(client, **rename, filepaths=_paths(library)) == "rename these 2 files."
+
+        def moved(*pairs):
+            _rename_log.begin_change(_rename_log.FILE_MOVE, list(pairs))
+
+        moved((tmp_path / "a.wav", kick))
+        assert await ending(client, "undo_change") == "put this file back."
+        moved((tmp_path / "b.wav", deep / "sub.wav"), (tmp_path / "c.wav", deep / "kick deep.wav"))
+        assert await ending(client, "undo_change") == "put these 2 files back."
+        moved((tmp_path / "d.wav", tmp_path / "gone.wav"))
+        assert await ending(client, "undo_change") == "remove these from the history."

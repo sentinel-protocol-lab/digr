@@ -459,7 +459,10 @@ def why_not_approved(
         return f"no preview is waiting with the code '{code}'"
     shown = _previews[code]
     if shown[:2] != _as_shown(action, changes)[:2]:
-        return "the files, their new places or their names are not the ones in that preview"
+        return (
+            "the files, their new places or their names are not the ones in that preview, "
+            "or a file was edited since"
+        )
     if shown.inside != _fingerprint(contents):
         return "something inside the folder was added, removed or changed since that preview"
     if reason := _no_yes_on_the_card(code, shown):

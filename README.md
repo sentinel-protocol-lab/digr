@@ -87,6 +87,7 @@ edit. Remove one the same way: "remove the Packs library."
 | `remove_library` | Remove a sample library by name |
 | `undo_change` | Undo a recent move or rename, picked from a list of recent changes |
 | `move_folder` | Move or rename a whole folder, to another drive in steps |
+| `show_confirmation_card` | Show a move, rename or undo with buttons to approve or cancel it, in apps that support this |
 | `analyze_sample` | Detect BPM and musical key (requires `[audio]`) |
 | `search_samples_by_bpm` | Search and auto-detect BPM for each result |
 | `read_midi` | Read MIDI file notes in bar\|beat format |

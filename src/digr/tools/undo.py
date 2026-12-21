@@ -36,7 +36,7 @@ from ._shared import (
     why_not_approved,
 )
 from .folders import move_folder, undo_folder
-from .organize import _CHANGED, _approval_lines, _turned_down
+from .organize import _CHANGED, _approval_lines, _turned_down, these_files
 
 # How many changes the preview lists. The rest are counted.
 CHANGES_LISTED = 10
@@ -225,7 +225,7 @@ async def undo_change(
             ).lstrip("\n")
         doing = "Renaming" if kind == FILE_RENAME else "Moving"
         return result + _approval_lines(
-            action, restores, f"these {len(restores)} file(s) back", doing, "Undo this change"
+            action, restores, f"put {these_files(restores)} back", doing, "Undo this change"
         ).lstrip("\n")
 
     restored = 0

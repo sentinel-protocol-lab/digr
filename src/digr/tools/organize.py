@@ -485,12 +485,17 @@ def _notes(outcome: _Outcome, dest_path: Path, preview: bool = False) -> str:
     ) + _name_list(left, left_alone)
 
 
+def these_files(changes: list[tuple[Path, Path]]) -> str:
+    return "this file" if len(changes) == 1 else f"these {len(changes)} files"
+
+
 def _approval_lines(
     action: str, changes: list[tuple[Path, Path]], what: str, doing: str = "", button: str = ""
 ) -> str:
     """What the user needs to know before a yes, and the code that carries it.
 
-    ``what`` ends the instruction to go ahead: "them", "these 3 files".
+    ``what`` ends the instruction to go ahead: "move them", "put this file back".
+    The action itself can't: an undo's holds Digr's own number for the change.
     """
     doing = doing or ("Moving" if action == "move" else "Renaming")
     text = ""
@@ -508,7 +513,7 @@ def _approval_lines(
     files = f"{len(changes)} file{'' if len(changes) == 1 else 's'}"
     code = save_preview(action, changes, button=button or f"{action.capitalize()} {files}")
     return text + "\n\n" + ask_for_yes(
-        code, f"call again with confirm=true and this preview_code to {action} {what}."
+        code, f"call again with confirm=true and this preview_code to {what}."
     )
 
 
@@ -597,7 +602,7 @@ def _what_next(plan: _Outcome, move: bool) -> str:
     warnings = _warnings(plan, move)
     if not move:
         return warnings + "\nACTION REQUIRED: Call again with confirm=true to execute this copy."
-    return warnings + _approval_lines("move", plan.changes, "them") + (
+    return warnings + _approval_lines("move", plan.changes, "move them") + (
         "\nThis moves the files out of their current folders. Digr can undo it."
     )
 
@@ -1187,7 +1192,7 @@ async def rename_with_metadata(
         if not changes:
             return result + "Nothing to rename."
         result += PROJECTS_LINE.format(these="these files", them="them", change="rename") + "\n\n"
-        result += _approval_lines("rename", changes, f"these {len(changes)} files").lstrip("\n")
+        result += _approval_lines("rename", changes, f"rename {these_files(changes)}").lstrip("\n")
         result += "\nThis changes the names of the files. Digr can undo it."
         return result
 
