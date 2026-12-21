@@ -104,19 +104,24 @@ button { font: inherit; padding: 8px 14px; border-radius: 8px; cursor: pointer;
 button:focus-visible { outline: 2px solid var(--color-ring-primary, #3b82f6); outline-offset: 2px; }
 button:disabled { opacity: .5; cursor: default; }
 #answer { margin: 12px 0 0; }
+#first { font-weight: 500; }
+#details { padding: 0; border: 0; text-decoration: underline; }
+.answered #answer { margin: 0; }
+.answered #preview { margin-top: 12px; }
 [hidden] { display: none !important; }
 </style></head><body>
-<h1>Digr</h1>
+<h1 id="title">Digr</h1>
 <pre id="preview" tabindex="0" aria-label="Preview">Waiting for the preview...</pre>
 <div id="buttons" hidden>
   <button id="go" type="button"></button><button id="other" type="button"></button>
 </div>
-<p id="answer" role="status" hidden></p>
+<p id="answer" role="status" hidden><strong id="first"></strong> <span id="rest"></span>
+  <button id="details" type="button" hidden></button></p>
 <script>
 const el = id => document.getElementById(id);
 const root = document.documentElement;
 const waiting = new Map();
-let nextId = 1, card = null;
+let nextId = 1, card = null, answered = "";
 
 const post = message => window.parent.postMessage({ jsonrpc: "2.0", ...message }, "*");
 const ask = (method, params) => new Promise((resolve, reject) => {
@@ -124,53 +129,102 @@ const ask = (method, params) => new Promise((resolve, reject) => {
   waiting.set(id, { resolve, reject });
   post({ id, method, params });
 });
+// Digr answers at once, or within 5 seconds when its other copy is busy.
+const DIGR_ANSWERS_WITHIN = 20000;
+const orGiveUp = reply => Promise.race([reply,
+  new Promise((_, reject) => setTimeout(() => reject(new Error("no reply")), DIGR_ANSWERS_WITHIN))]);
 const textOf = result => (result.content || []).map(part => part.text || "").join("");
-const say = text => { el("answer").textContent = text; el("answer").hidden = !text; };
 const lock = locked => { el("go").disabled = el("other").disabled = locked; };
+function say(first, rest) {
+  el("first").textContent = first;
+  el("rest").textContent = rest;
+  el("answer").hidden = !first && !rest;
+}
+
+function open(isOpen) {
+  el("preview").hidden = !isOpen;
+  el("details").textContent = isOpen ? "Hide details" : "Show details";
+  el("details").setAttribute("aria-expanded", String(isOpen));
+}
+
+// Once the answer is saved, the card is one line, with the preview behind a button.
+function shrink(first, rest) {
+  answered = card.code;
+  say(first, rest);
+  el("title").hidden = el("buttons").hidden = true;
+  el("details").hidden = false;
+  el("preview").before(el("answer"));
+  document.body.className = "answered";
+  open(false);
+  el("details").focus({ preventScroll: true });
+}
 
 function show(result) {
-  try { card = JSON.parse(textOf(result)); } catch { card = null; }
-  if (!card || !card.code || !card.preview || !card.button) {
-    el("preview").textContent = (card && card.error) || "The preview could not be shown here.";
-    card = null;
+  let given = null;
+  try { given = JSON.parse(textOf(result)); } catch {}
+  // The same preview sent again must not bring back buttons already used.
+  if (given && given.code && given.code === answered) return;
+  card = given && given.code && given.preview && given.button ? given : null;
+  answered = "";
+  document.body.className = "";
+  say("", "");
+  el("title").hidden = el("preview").hidden = false;
+  el("details").hidden = true;
+  el("buttons").after(el("answer"));
+  el("buttons").hidden = !card;
+  lock(false);
+  if (!card) {
+    el("preview").textContent = (given && given.error) || "The preview could not be shown here.";
     return;
   }
   el("preview").textContent = card.preview;
   el("go").textContent = card.button;
   el("other").textContent = card.other;
-  el("buttons").hidden = false;
 }
 
 async function press(goAhead) {
   if (!card) return;
+  const pressed = card;
   lock(true);
-  say("");
-  let answer = "not saved";
+  say("", "");
+  let answer = "no reply";
   try {
-    const reply = await ask("tools/call", { name: "confirm_change",
-      arguments: { preview_code: card.code, go_ahead: goAhead } });
+    const reply = await orGiveUp(ask("tools/call", { name: "confirm_change",
+      arguments: { preview_code: pressed.code, go_ahead: goAhead } }));
     if (!reply.isError) answer = textOf(reply);
   } catch {}
+  if (card !== pressed) return;
   if (answer === "approved") {
-    say('Approved. The result will appear in the chat. If nothing happens, type "done".');
+    shrink(`Your answer is saved: ${card.button}.`,
+      'The result will appear in the chat. If nothing happens, type "done".');
     tellTheChat(`I pressed "${card.button}" on the Digr card. Go ahead with preview ${card.code}.`);
   } else if (answer === "cancelled") {
-    say(card.cancelled);
+    const end = card.cancelled.indexOf(".") + 1;
+    shrink(card.cancelled.slice(0, end), card.cancelled.slice(end).trim());
   } else if (answer === "unusable") {
-    say("This card can't be used any more. Ask for a new preview.");
+    say("", "This card can't be used any more. Check the chat to see if the change was made, "
+      + "or ask for a new preview.");
   } else {
-    say("Your answer wasn't saved, so nothing was changed. Try again.");
+    say("", answer === "not saved"
+      ? "Your answer wasn't saved, so nothing was changed. Try again."
+      : "Digr didn't hear back, so your answer may or may not have been saved. "
+        + "Press a button again to make sure.");
     lock(false);
   }
 }
 
 // Only a nudge to carry on: the yes is already saved. Apps differ on whether
-// the content is a list or a single part, so the second is tried if the first
-// is turned down.
+// the content is a list or a single part, so the second is tried when the first
+// is the wrong shape. Never after another error: that can be the user saying no
+// to the app's own question, which would then be asked twice.
+const WRONG_SHAPE = -32602;
 async function tellTheChat(text) {
   const part = { type: "text", text };
   try { await ask("ui/message", { role: "user", content: [part] }); }
-  catch { ask("ui/message", { role: "user", content: part }).catch(() => {}); }
+  catch (error) {
+    if (error.code === WRONG_SHAPE)
+      ask("ui/message", { role: "user", content: part }).catch(() => {});
+  }
 }
 
 function dress(context) {
@@ -185,16 +239,19 @@ window.addEventListener("message", event => {
   const m = event.data;
   if (event.source !== window.parent || !m || m.jsonrpc !== "2.0") return;
   if (m.method === "ui/notifications/tool-result") show(m.params);
+  else if (m.method === "ui/notifications/tool-cancelled" && !card)
+    el("preview").textContent = "The preview was stopped. Ask for it again.";
   else if (m.method === "ui/notifications/host-context-changed") dress(m.params);
   else if (m.method === "ui/resource-teardown" || m.method === "ping") post({ id: m.id, result: {} });
   else if (!m.method && waiting.has(m.id)) {
     const { resolve, reject } = waiting.get(m.id);
     waiting.delete(m.id);
-    m.error ? reject(new Error(m.error.message)) : resolve(m.result);
+    m.error ? reject(m.error) : resolve(m.result);
   }
 });
 el("go").addEventListener("click", () => press(true));
 el("other").addEventListener("click", () => press(false));
+el("details").addEventListener("click", () => open(el("preview").hidden));
 
 ask("ui/initialize", { protocolVersion: "2026-01-26",
   appInfo: { name: "digr", version: "1.0.0" }, appCapabilities: {} }).then(result => {
