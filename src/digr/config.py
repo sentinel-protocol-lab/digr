@@ -37,11 +37,12 @@ def load_config(
 
     # 1. Auto-detect common locations for this OS, minus any the user removed.
     # The exclusion applies here only, so a path re-added by hand (step 2) wins.
-    config.libraries = {
-        name: path
-        for name, path in auto_detect_libraries().items()
-        if str(path) not in excluded
-    }
+    if not _auto_detect_is_off():
+        config.libraries = {
+            name: path
+            for name, path in auto_detect_libraries().items()
+            if str(path) not in excluded
+        }
 
     # 2. Merge config file (if exists)
     config.libraries.update(file_libs)
@@ -77,6 +78,16 @@ def load_config(
                 config.libraries[p.name] = p
 
     return config
+
+
+def _auto_detect_is_off() -> bool:
+    """True when ``DIGR_NO_AUTO_DETECT`` asks for only the libraries named by hand.
+
+    Anything but a clear "no" counts as a yes: misreading the setting would
+    search folders the user asked to be left out.
+    """
+    asked = os.environ.get("DIGR_NO_AUTO_DETECT", "").strip().lower()
+    return asked not in ("", "0", "false", "no", "off")
 
 
 def _load_config_file(path: Path) -> tuple[dict[str, Path], set[str]]:
