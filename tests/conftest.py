@@ -1,6 +1,8 @@
 """Shared test fixtures."""
 
+import ipaddress
 import re
+import socket
 from pathlib import Path
 
 import pytest
@@ -42,6 +44,73 @@ def _isolate_config_dir(tmp_path_factory, monkeypatch):
     cfg = tmp_path_factory.mktemp("digr_config")
     monkeypatch.setenv("DIGR_CONFIG_DIR", str(cfg))
     yield
+
+
+def _on_this_computer(address) -> bool:
+    """True for an address that never leaves this computer."""
+    if not isinstance(address, tuple):
+        return True  # a socket file, which only programs on this computer can use
+    host = address[0]
+    if isinstance(host, bytes):
+        host = host.decode("ascii", "replace")
+    if host in (None, "", "localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+@pytest.fixture(autouse=True)
+def no_internet(monkeypatch):
+    """Keep every test off the internet, and fail one that tries.
+
+    Refusing alone isn't enough: the update check ignores network errors by
+    design, so a test could try to reach GitHub and still pass. Every attempt is
+    kept in the list this yields, and any left in it fails the test at the end.
+    Looking up a name counts as an attempt, because that asks another computer.
+
+    The setting also covers other Digrs a test starts, which the refusal can't.
+    Proxies are ignored: one on this computer would carry a request out unseen.
+    Not covered: on Windows, asyncio connects to a bare number address without
+    passing through here.
+    """
+    monkeypatch.setenv("DIGR_UPDATE_CHECK", "0")
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.setenv(name, "*")
+    attempts = []
+
+    def refusing(real, address_in):
+        def guarded(*args, **kwargs):
+            address = address_in(*args, **kwargs)
+            if _on_this_computer(address):
+                return real(*args, **kwargs)
+            attempts.append(address)
+            raise OSError(f"a test tried to reach another computer: {address}")
+
+        return guarded
+
+    for name in ("connect", "connect_ex"):
+        real = getattr(socket.socket, name)
+        monkeypatch.setattr(socket.socket, name, refusing(real, lambda sock, address: address))
+    monkeypatch.setattr(
+        socket, "getaddrinfo",
+        refusing(socket.getaddrinfo, lambda host, port, *rest, **named: (host, port)),
+    )
+    for name in ("gethostbyname", "gethostbyname_ex", "gethostbyaddr"):
+        monkeypatch.setattr(
+            socket, name, refusing(getattr(socket, name), lambda host: (host, None))
+        )
+    monkeypatch.setattr(
+        socket, "getnameinfo", refusing(socket.getnameinfo, lambda address, flags: address)
+    )
+    # The address comes last, after the data and sometimes some flags.
+    monkeypatch.setattr(
+        socket.socket, "sendto", refusing(socket.socket.sendto, lambda *args: args[-1])
+    )
+    yield attempts
+    if attempts:
+        pytest.fail(f"This test tried to reach another computer: {attempts}")
 
 
 @pytest.fixture(autouse=True)
