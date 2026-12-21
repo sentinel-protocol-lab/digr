@@ -40,6 +40,7 @@ Thumbs.db
 CLAUDE.md
 generate_meeting_pdf.py
 build_mcpb.py
+release_notes.py
 benchmark_audio.py
 _librosa_backup/
 
