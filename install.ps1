@@ -361,6 +361,6 @@ if ($prewarmed) {
     Write-Host "  wait a couple of minutes and ask again -- don't restart Claude." -ForegroundColor DarkGray
 }
 Write-Host ""
-Write-Host "  16 tools available, all free" -ForegroundColor DarkGray
+Write-Host "  All of Digr's tools are included, free" -ForegroundColor DarkGray
 Write-Host ""
 Read-Host "Press Enter to close"

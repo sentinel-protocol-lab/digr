@@ -6,6 +6,7 @@ import heapq
 import json
 import ntpath
 import os
+import re
 import secrets
 import shutil
 import string
@@ -13,6 +14,8 @@ import sys
 import threading
 import time
 import unicodedata
+from collections.abc import Iterable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
@@ -73,8 +76,49 @@ _CODE_LENGTH = 5
 # Moving and renaming change the user's own files, so neither happens without
 # the code its preview printed. Each code stands for exactly what that preview
 # showed, and works once. Oldest first.
-_previews: dict[str, tuple] = {}
 MAX_PREVIEWS = 50
+
+
+class Preview(NamedTuple):
+    """What a preview's code stands for, and what its card shows."""
+
+    action: str
+    changes: tuple
+    inside: str
+    button: str = ""
+    other: str = "Cancel"
+    text: str = ""
+    # Made for an app that shows cards, so only a press on the card approves it,
+    # whichever app asks.
+    for_card: bool = False
+
+    @property
+    def promise(self) -> str:
+        """One digest of everything the yes covers."""
+        return _fingerprint((self.action, self.changes, self.inside))
+
+
+_previews: dict[str, Preview] = {}
+
+
+@dataclass
+class ToolCall:
+    """What Digr knows about the tool call it is answering."""
+
+    # Whether the app said, when it connected, that it shows cards.
+    shows_cards: bool = False
+    preview_code: str = ""
+    # The preview this call may not go ahead with yet, and whether the user
+    # turned it down on its card.
+    held_back: str = ""
+    turned_down: bool = False
+    for_assistant: list[str] = field(default_factory=list)
+    # Names of files and folders in the preview that have a line break in them.
+    broken_names: set[str] = field(default_factory=set)
+
+
+# Set around every call the server answers; None when a tool is run directly.
+current_call: ContextVar[ToolCall | None] = ContextVar("digr_tool_call", default=None)
 
 # Where programs are usually installed. Going by place and not by product means
 # no program has to be known by name. ProgramData is where many Windows programs
@@ -332,14 +376,108 @@ def _fingerprint(contents: tuple) -> str:
 
 
 def save_preview(
-    action: str, changes: list[tuple[Path, Path]], contents: tuple = ()
+    action: str, changes: list[tuple[Path, Path]], contents: tuple = (),
+    button: str = "", other: str = "Cancel",
 ) -> str:
-    """Remember what a preview showed and return the code that approves it."""
+    """Remember what a preview showed and return the code that approves it.
+
+    ``button`` and ``other`` are what the card's two buttons say.
+    """
+    call = current_call.get()
+    preview = Preview(
+        *_as_shown(action, changes, contents), button, other,
+        for_card=bool(call and call.shows_cards),
+    )
     code = _new_code()
-    _previews[code] = _as_shown(action, changes, contents)
+    # The same preview printed again because its card has no yes keeps its code,
+    # or the card already on screen would be answering for another one.
+    if call and call.held_back:
+        waiting = _previews.get(call.held_back)
+        if waiting and waiting.promise == preview.promise:
+            code = call.held_back
+    _previews[code] = preview
     while len(_previews) > MAX_PREVIEWS:
         del _previews[next(iter(_previews))]
+    if call:
+        call.preview_code = code
+        note_names(path for pair in changes for path in pair)
     return code
+
+
+def for_assistant(text: str) -> str:
+    """The same text, noted as one the card leaves out: codes and instructions
+    mean nothing to a user looking at a button."""
+    if call := current_call.get():
+        call.for_assistant.append(text)
+    return text
+
+
+def ask_for_yes(code: str, then: str) -> str:
+    """The lines that ask for the user's yes, and the code that carries it.
+
+    ``then`` says how to go ahead: "call again with confirm=true and ...".
+    """
+    call = current_call.get()
+    if call and call.turned_down:
+        return for_assistant(
+            f"Preview code: {code}\n"
+            "The user turned this down on its card. Leave it alone, and make a new preview "
+            "only if they ask for it again."
+        )
+    if call and call.shows_cards:
+        return for_assistant(
+            f"Preview code: {code}\n"
+            "ACTION REQUIRED: Call show_confirmation_card with this preview_code, unless its "
+            "card is already on screen. Then stop and wait: only the user's press on the card "
+            f"counts, not a yes in the chat. Once they have pressed the button, {then}"
+        )
+    return for_assistant(
+        f"Preview code: {code}\n"
+        "ACTION REQUIRED: Show the user this preview and ask for their go-ahead. Only after "
+        f"they say yes, {then}"
+    )
+
+
+# What a file's name can hold that would change how the card reads: control
+# characters, line breaks, and the marks that turn text back to front. The line
+# feed isn't here, because Digr's own lines end with it.
+_ODD_CHARACTER = "\N{REPLACEMENT CHARACTER}"
+_ODD_CHARACTERS = {
+    c: _ODD_CHARACTER
+    for c in (
+        *range(0x09), *range(0x0B, 0x20), *range(0x7F, 0xA0), 0x2028, 0x2029,
+        *range(0x202A, 0x202F), *range(0x2066, 0x206A),
+    )
+}
+
+
+def note_names(paths: Iterable[Path | str]) -> None:
+    """Note the names a preview prints, so that one with a line break in it
+    can't add a line of its own to the card."""
+    if call := current_call.get():
+        for path in paths:
+            if "\n" in str(path):
+                call.broken_names.update(part for part in Path(path).parts if "\n" in part)
+
+
+def keep_card_text(call: ToolCall, reply: str) -> None:
+    """Keep the preview a call printed, for its card: all of it but the lines
+    marked ``for_assistant``, and with every odd character in a name showing."""
+    preview = _previews.get(call.preview_code)
+    if preview is None:
+        return
+    for lines in call.for_assistant:
+        reply = reply.replace(lines, "")
+    for name in sorted(call.broken_names, key=len, reverse=True):
+        reply = reply.replace(name, name.replace("\n", _ODD_CHARACTER))
+    reply = reply.translate(_ODD_CHARACTERS)
+    text = re.sub(r"\n{3,}", "\n\n", reply).strip("\n")
+    _previews[call.preview_code] = preview._replace(text=text)
+
+
+def get_preview(code: str) -> Preview | None:
+    """The preview waiting under ``code``, or None."""
+    return _previews.get(code.strip().lower())
 
 
 def why_not_approved(
@@ -356,11 +494,55 @@ def why_not_approved(
         return f"no preview is waiting with the code '{code}'"
     shown = _previews[code]
     if shown[:2] != _as_shown(action, changes)[:2]:
-        return "the files, their new places or their names are not the ones in that preview"
-    if shown[2] != _fingerprint(contents):
+        return (
+            "the files, their new places or their names are not the ones in that preview, "
+            "or a file was edited since"
+        )
+    if shown.inside != _fingerprint(contents):
         return "something inside the folder was added, removed or changed since that preview"
+    if reason := _no_yes_on_the_card(code, shown):
+        return reason
     del _previews[code]
     return ""
+
+
+def _no_yes_on_the_card(code: str, shown: Preview) -> str:
+    """Why the card doesn't allow this preview, or "" when it does.
+
+    In an app that shows cards, the user's press is the only yes: a code alone
+    can come from the assistant. The same goes for a preview made for such an
+    app, whichever app asks. Elsewhere there is no card to ask.
+    """
+    call = current_call.get() or ToolCall()
+    if not call.shows_cards and not shown.for_card:
+        return ""
+    # Imported here because that module needs this one first.
+    from . import _rename_log
+
+    # Only where the card is on screen. An app without cards gets a preview of
+    # its own, with its own code, and asks the user itself.
+    if call.shows_cards:
+        call.held_back = code
+    try:
+        answer = _rename_log.take_answer(code, shown.promise)
+    except (_rename_log.HistoryError, OSError) as e:
+        return f"the user's answer on the card could not be read ({e})"
+    if answer == _rename_log.APPROVED:
+        call.held_back = ""
+        return ""
+    if answer == _rename_log.CANCELLED:
+        call.turned_down = True
+        return f'the user pressed "{shown.other}" on its card'
+    if answer == _rename_log.RAN_OUT:
+        # A new code for the preview that follows: with the old one, the
+        # assistant could take the answered card for one still waiting.
+        call.held_back = ""
+        del _previews[code]
+        return (
+            "the user's yes has run out: it lasts "
+            f"{_rename_log.YES_LASTS_MINUTES} minutes from the press"
+        )
+    return "the user has not pressed the button on its card"
 
 
 def installed_program(path: Path) -> str:

@@ -45,6 +45,7 @@ from ._shared import (
     TEMP_PREFIX,
     _copy_whole,
     _name_key,
+    ask_for_yes,
     check_destination,
     drive_missing,
     file_state,
@@ -53,6 +54,7 @@ from ._shared import (
     is_junk_path,
     is_leftover,
     is_plain_name,
+    note_names,
     rename_no_replace,
     same_drive,
     same_folder,
@@ -346,6 +348,7 @@ def _preview(
 def _folder_warnings(folder: Path, target: Path, contents: Contents) -> str:
     """What a folder preview must point out, as a file preview does: paths
     Windows may refuse, and shortcuts that will point nowhere after the move."""
+    note_names(entry[0] for entry in contents.entries)
     text = ""
     if _shared.ON_WINDOWS:
         long_paths = [
@@ -398,13 +401,16 @@ def _what_is_approved(kind: str, folder: Path, target: Path) -> str:
 
 
 def _approval(kind: str, folder: Path, target: Path, contents: Contents) -> str:
-    code = save_preview(_what_is_approved(kind, folder, target), [], contents.entries)
+    note_names([folder, target])
     verb = "rename" if kind == FOLDER_RENAME else "move"
-    return (
-        f"\nPreview code: {code}\n"
-        "ACTION REQUIRED: Show the user this preview and ask for their go-ahead. Only after "
-        f"they say yes, call again with the same folder, destination and new_name, "
-        f"confirm=true and this preview_code to {verb} the folder."
+    code = save_preview(
+        _what_is_approved(kind, folder, target), [], contents.entries,
+        button=f"{verb.capitalize()} this folder",
+    )
+    return "\n" + ask_for_yes(
+        code,
+        "call again with the same folder, destination and new_name, "
+        f"confirm=true and this preview_code to {verb} the folder.",
     )
 
 
@@ -423,7 +429,7 @@ async def move_folder(
     gives it a new name. With a destination only, it keeps its name; with new_name only,
     it is renamed where it is.
     The first call returns a PREVIEW: what is inside (counted and listed), where it goes,
-    and the preview_code. Show it to the user. Only after they say yes, call again with
+    and the preview_code. Get the user's yes the way the preview asks, then call again with
     the same arguments, confirm=true and that preview_code. If anything inside changed
     since the preview, nothing moves and a new preview comes back.
     Never moved: a library, Digr's settings folder, the Mac's ~/Library or Windows'
@@ -1641,10 +1647,13 @@ def _cancel(src: Path, target: Path, confirm: bool, preview_code: str) -> str:
         and (os.path.islink(hidden / w) or not os.path.isdir(hidden / w))
     ]
     skipped = _name_list("Listed in the marker but not inside the hidden folder, so never removed", outside)
+    note_names([hidden, src, *outside])
     action = f"cancel|{src}|{target}"
     reason = why_not_approved(preview_code, action, [], tuple(removable)) if confirm else ""
     if not confirm or reason:
-        code = save_preview(action, [], tuple(removable))
+        code = save_preview(
+            action, [], tuple(removable), button="Remove the unfinished copy", other="Keep it"
+        )
         text = _turned_down(reason, "removed")
         text += (
             f"PREVIEW -- CANCEL the unfinished move of {src}\n"
@@ -1652,10 +1661,8 @@ def _cancel(src: Path, target: Path, confirm: bool, preview_code: str) -> str:
             "there, then any Finder files and the folders left empty. The original folder "
             "is not touched.\n"
             + skipped
-            + f"\nPreview code: {code}\n"
-            "ACTION REQUIRED: Show the user this preview and ask for their go-ahead. Only "
-            "after they say yes, call again with cancel=true, confirm=true and this "
-            "preview_code."
+            + "\n"
+            + ask_for_yes(code, "call again with cancel=true, confirm=true and this preview_code.")
         )
         return text
     if job is not None:
@@ -1728,20 +1735,22 @@ async def undo_folder(entry: dict, change: int, listing: str, when: str, confirm
         # Gone for good: removed with a yes, so it never blocks older changes.
         action = f"undo {entry['id']}|gone"
         note = f"  - {current} -- no longer there; moved, renamed or deleted since\n"
-        if confirm and not why_not_approved(preview_code, action, []):
+        reason = why_not_approved(preview_code, action, []) if confirm else ""
+        if confirm and not reason:
             saved = finish_change(entry["id"], [])
             text = f"Removed from the history (1): change {change}, from {when}.\n" + note
             if not saved:
                 text += "\nWARNING: The undo history could not be updated, so it still lists it.\n"
             return text
-        stop = _turned_down(why_not_approved(preview_code, action, []), "removed") if confirm else ""
-        return stop + head + (
+        return _turned_down(reason, "removed") + head + (
             "The folder can't be put back and this change will be removed from the history:\n"
             + note
-            + f"\nPreview code: {save_preview(action, [])}\n"
-            "ACTION REQUIRED: Show the user this preview and ask for their go-ahead. Only after "
-            "they say yes, call again with the same change, confirm=true and this preview_code "
-            "to remove it from the history."
+            + "\n"
+            + ask_for_yes(
+                save_preview(action, [], button="Remove from the history"),
+                "call again with the same change, confirm=true and this preview_code "
+                "to remove it from the history.",
+            )
         )
 
     taken = name_taken(current, old)
@@ -1801,11 +1810,10 @@ async def undo_folder(entry: dict, change: int, listing: str, when: str, confirm
             these="samples in this folder", them="them",
             change="rename" if kind == FOLDER_RENAME else "move",
         ) + "\n"
-        return text + (
-            f"\nPreview code: {save_preview(action, [], contents.entries)}\n"
-            "ACTION REQUIRED: Show the user this preview and ask for their go-ahead. Only after "
-            "they say yes, call again with the same change, confirm=true and this preview_code "
-            "to put the folder back."
+        return text + "\n" + ask_for_yes(
+            save_preview(action, [], contents.entries, button="Undo this change"),
+            "call again with the same change, confirm=true and this preview_code "
+            "to put the folder back.",
         )
 
     try:

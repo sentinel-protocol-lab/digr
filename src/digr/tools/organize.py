@@ -33,17 +33,20 @@ from . import _shared
 from ._shared import (
     SAMPLE_SUFFIXES,
     Place,
+    ask_for_yes,
     audio_warming_message,
     check_destination,
     choose_place,
     copy_or_move,
     file_state,
+    for_assistant,
     get_libraries,
     get_saved_list,
     identify_library,
     installed_program,
     is_leftover,
     is_plain_name,
+    note_names,
     parse_filepaths,
     parse_result_numbers,
     same_drive,
@@ -311,7 +314,8 @@ def _turned_down(reason: str, done: str) -> str:
     """What goes above the preview that is shown instead of doing the work."""
     if not reason:
         return ""
-    return (
+    # About the attempt before, so not for the card of the new preview.
+    return for_assistant(
         f"NOT DONE: nothing was {done}, because {reason}. "
         "This is the preview of what would happen now.\n\n"
     )
@@ -420,6 +424,7 @@ def _move_list(plan: _Outcome, dest_path: Path, numbers: Sequence[int | None]) -
 
     Two files can share a name, so the folder is what tells them apart.
     """
+    note_names(job.src for job in plan.jobs)
     text = ""
     folder = None
     for number, job, place in zip(numbers, plan.jobs, plan.places):
@@ -482,8 +487,18 @@ def _notes(outcome: _Outcome, dest_path: Path, preview: bool = False) -> str:
     ) + _name_list(left, left_alone)
 
 
-def _approval_lines(action: str, changes: list[tuple[Path, Path]], doing: str = "") -> str:
-    """What the user needs to know before a yes, and the code that carries it."""
+def these_files(changes: list[tuple[Path, Path]]) -> str:
+    return "this file" if len(changes) == 1 else f"these {len(changes)} files"
+
+
+def _approval_lines(
+    action: str, changes: list[tuple[Path, Path]], what: str, doing: str = "", button: str = ""
+) -> str:
+    """What the user needs to know before a yes, and the code that carries it.
+
+    ``what`` ends the instruction to go ahead: "move them", "put this file back".
+    The action itself can't: an undo's holds Digr's own number for the change.
+    """
     doing = doing or ("Moving" if action == "move" else "Renaming")
     text = ""
     if changes:
@@ -497,10 +512,10 @@ def _approval_lines(action: str, changes: list[tuple[Path, Path]], doing: str = 
             f"({', '.join(programs)}). {doing} them can break it, and any project that "
             "uses them. Copying is safe."
         )
-    return text + (
-        f"\n\nPreview code: {save_preview(action, changes)}\n"
-        "ACTION REQUIRED: Show the user this preview and ask for their go-ahead. Only after "
-        f"they say yes, call again with confirm=true and this preview_code to {action} "
+    files = f"{len(changes)} file{'' if len(changes) == 1 else 's'}"
+    code = save_preview(action, changes, button=button or f"{action.capitalize()} {files}")
+    return text + "\n\n" + ask_for_yes(
+        code, f"call again with confirm=true and this preview_code to {what}."
     )
 
 
@@ -515,10 +530,7 @@ LEFTOVERS_HEADING = (
 )
 
 # Said before every move or rename of files a project could be using.
-PROJECTS_LINE = (
-    "Projects that use {these} may not find {them} after the {change}: the "
-    "project still looks in the old place."
-)
+PROJECTS_LINE = "Projects that use {these} may not find {them} after the {change}."
 
 
 def _left_alone_line(plan: _Outcome) -> str:
@@ -592,8 +604,8 @@ def _what_next(plan: _Outcome, move: bool) -> str:
     warnings = _warnings(plan, move)
     if not move:
         return warnings + "\nACTION REQUIRED: Call again with confirm=true to execute this copy."
-    return warnings + _approval_lines("move", plan.changes) + (
-        "them.\nWARNING: This will PERMANENTLY MOVE files -- originals will be deleted!"
+    return warnings + _approval_lines("move", plan.changes, "move them") + (
+        "\nThis moves the files out of their current folders. Digr can undo it."
     )
 
 
@@ -623,8 +635,8 @@ async def collect_samples(
 
     destination must be a full folder path, or start with ~ for the home folder.
     First call returns a PREVIEW. Call again with confirm=true to execute.
-    A move also needs the preview_code its preview printed: show the user the preview and
-    get their yes first. Without that code, or if anything changed since, nothing is moved.
+    A move also needs the preview_code its preview printed, and the user's yes, given the
+    way the preview asks. Without them, or if anything changed since, nothing is moved.
     To take only some of the files in the preview, use collect_search_results with
     their numbers and the search code the preview prints.
     new_names: optional JSON object from a file's full path to the name it should get
@@ -682,8 +694,8 @@ async def collect_samples(
             # Saved as printed, so a number picked from this list means the file
             # beside it and not one from an earlier search.
             code = set_last_search_results(matches, f"files found for '{keyword}'")
-            result += (
-                f"\n{code_line(code)}\n"
+            result += "\n" + for_assistant(
+                f"{code_line(code)}\n"
                 "To take only some of these, use collect_search_results with their "
                 "numbers and this code. They go straight into the destination folder.\n"
             )
@@ -717,8 +729,8 @@ async def copy_samples(
 
     destination must be a full folder path, or start with ~ for the home folder.
     First call returns a PREVIEW. Call again with confirm=true to execute.
-    A move also needs the preview_code its preview printed: show the user the preview and
-    get their yes first. Without that code, or if anything changed since, nothing is moved.
+    A move also needs the preview_code its preview printed, and the user's yes, given the
+    way the preview asks. Without them, or if anything changed since, nothing is moved.
     Accepts filepaths as a JSON array of strings.
     new_names: optional JSON object from a file's full path to the name it should get
     (a name without an extension keeps the file's own). leave_out: optional list of full
@@ -835,8 +847,8 @@ async def collect_search_results(
     nothing is copied, because the numbers could belong to another chat's search.
     destination must be a full folder path, or start with ~ for the home folder.
     First call returns a PREVIEW. Call again with confirm=true to execute.
-    A move also needs the preview_code its preview printed: show the user the preview and
-    get their yes first. Without that code, or if anything changed since, nothing is moved.
+    A move also needs the preview_code its preview printed, and the user's yes, given the
+    way the preview asks. Without them, or if anything changed since, nothing is moved.
     new_names: optional JSON object from a result number or full path to the name it should get
     (a name without an extension keeps the file's own). leave_out: optional list of result numbers or full
     paths to leave out. A name asked for that is taken is refused, never numbered.
@@ -984,9 +996,9 @@ async def rename_with_metadata(
 ) -> str:
     """Rename audio samples by adding a prefix and/or appending detected BPM and musical key.
 
-    First call returns a PREVIEW of old -> new names. Show it to the user. Once they say yes,
-    call again with confirm=true and the preview_code it printed. Without that code, or if
-    anything changed since, nothing is renamed and a new preview comes back.
+    First call returns a PREVIEW of old -> new names. Get the user's yes the way the preview
+    asks, then call again with confirm=true and the preview_code it printed. Without them, or
+    if anything changed since, nothing is renamed and a new preview comes back.
     Prefix-only renaming needs no audio analysis. BPM/key detection requires the [audio] extras.
     A file is never renamed onto a name that is already taken: it is skipped and listed.
     Every rename can be undone with undo_change.
@@ -1172,7 +1184,13 @@ async def rename_with_metadata(
 
     if not confirm or stop:
         result = stop + "PREVIEW -- Rename plan:\n\n"
+        note_names(old for old, _, _ in plan)
+        folder = None
         for old, new, info in plan:
+            # Two files can share a name, so the folder is what tells them apart.
+            if old.parent != folder:
+                folder = old.parent
+                result += f"In {os.path.join(folder, '')}\n"
             if old == new:
                 result += f"  {old.name} -- {info} (SKIPPED)\n"
             else:
@@ -1182,8 +1200,8 @@ async def rename_with_metadata(
         if not changes:
             return result + "Nothing to rename."
         result += PROJECTS_LINE.format(these="these files", them="them", change="rename") + "\n\n"
-        result += _approval_lines("rename", changes).lstrip("\n") + f"these {len(changes)} files."
-        result += "\nThis will modify filenames permanently."
+        result += _approval_lines("rename", changes, f"rename {these_files(changes)}").lstrip("\n")
+        result += "\nThis changes the names of the files. Digr can undo it."
         return result
 
     # Execute mode. Written down before the first file changes, so no rename
@@ -1273,8 +1291,8 @@ async def sort_samples(
     destination must be a full folder path, or start with ~ for the home folder.
     Default categories: Kicks, Snares, Claps, HiHats, Percussion, Bass, FX, Loops, Other.
     First call returns a PREVIEW. Call again with confirm=true to execute.
-    A move also needs the preview_code its preview printed: show the user the preview and
-    get their yes first. Without that code, or if anything changed since, nothing is moved.
+    A move also needs the preview_code its preview printed, and the user's yes, given the
+    way the preview asks. Without them, or if anything changed since, nothing is moved.
     new_names: optional JSON object from a file's full path to the name it should get
     (a name without an extension keeps the file's own). leave_out: optional list of full
     paths to leave out. A name asked for that is taken is refused, never numbered.

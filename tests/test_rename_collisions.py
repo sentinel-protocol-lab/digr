@@ -108,7 +108,7 @@ async def test_a_file_listed_twice_is_counted_once(respell, tmp_path):
     preview = await rename_with_metadata(both, prefix="p", confirm=False)
     result = await preview_first(rename_with_metadata, both, prefix="p")
 
-    assert "rename these 1 files" in preview
+    assert "rename this file." in preview
     assert "SKIPPED" not in preview
     assert "Renamed 1/1" in result
     assert "Not renamed" not in result

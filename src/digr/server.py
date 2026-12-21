@@ -17,6 +17,7 @@ from .tools.browse import (
     list_libraries,
     remove_library,
 )
+from .tools.confirm_card import confirm_card
 from .tools.folders import move_folder
 from .tools.organize import (
     collect_samples,
@@ -85,6 +86,7 @@ def create_server(config: Config | None = None) -> MCPServer:
     mcp = MCPServer(
         "digr",
         lifespan=_audio_warmup_lifespan,
+        extensions=[confirm_card()],
         instructions=(
             "MCP server for searching, analyzing, and organizing audio sample libraries.\n\n"
             "SETUP:\n"
@@ -109,6 +111,10 @@ def create_server(config: Config | None = None) -> MCPServer:
             "- Moving, renaming and undoing change the user's own files. Show the user the preview, "
             "ask for their go-ahead, and only then call again with confirm=true and the "
             "preview_code it printed. Prefer copying unless the user asked to move\n"
+            "- When a preview says to call show_confirmation_card, do that instead of asking: "
+            "the user answers with the card's buttons, and a yes in the chat does not count. "
+            "Once they say they pressed it, call again with confirm=true and the same "
+            "preview_code. If they pressed Cancel, leave it alone\n"
             "- Use read_midi with track_index=-1 to list MIDI tracks before reading notes\n\n"
             "FILEPATHS: Pass as JSON array of strings for reliability.\n\n"
             "KEYWORDS: Use simple terms (e.g., 'kick', 'snare 909'). "

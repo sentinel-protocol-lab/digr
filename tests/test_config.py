@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from digr.config import Config, load_config
 from digr.tools._shared import (
     add_library_entry,
@@ -120,3 +122,30 @@ def test_removal_does_not_hide_other_auto_detected_libraries(tmp_path, monkeypat
     remove_library_entry("Removed")
 
     assert load_config().libraries == {"Kept": kept}
+
+
+@pytest.mark.parametrize("asked", ["1", "true", "YES", "on", " 1 "])
+def test_no_auto_detect_never_looks_for_libraries(asked, tmp_path, monkeypatch):
+    def looked():
+        pytest.fail("Digr looked for libraries by itself")
+
+    monkeypatch.setattr("digr.config.auto_detect_libraries", looked)
+    monkeypatch.setenv("DIGR_NO_AUTO_DETECT", asked)
+    monkeypatch.setenv("DIGR_LIBRARIES", '{"From env": "/tmp/env"}')
+    config_file = tmp_path / "config.json"
+    config_file.write_text(json.dumps({"libraries": {"From file": "/tmp/file"}}))
+
+    config = load_config(str(config_file), cli_libraries=["From cli=/tmp/cli"])
+
+    assert set(config.libraries) == {"From file", "From env", "From cli"}
+
+
+@pytest.mark.parametrize("asked", [None, "", "0", "false", "No", "off"])
+def test_libraries_are_still_found_without_the_switch(asked, tmp_path, monkeypatch):
+    if asked is None:
+        monkeypatch.delenv("DIGR_NO_AUTO_DETECT", raising=False)
+    else:
+        monkeypatch.setenv("DIGR_NO_AUTO_DETECT", asked)
+    monkeypatch.setattr("digr.config.auto_detect_libraries", lambda: {"Found": tmp_path})
+
+    assert load_config(str(tmp_path / "none.yaml")).libraries == {"Found": tmp_path}

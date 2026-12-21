@@ -32,11 +32,12 @@ from ._shared import (
     copy_or_move,
     drive_missing,
     file_state,
+    note_names,
     renamed_drive_hint,
     why_not_approved,
 )
 from .folders import move_folder, undo_folder
-from .organize import _CHANGED, _approval_lines, _turned_down
+from .organize import _CHANGED, _approval_lines, _turned_down, these_files
 
 # How many changes the preview lists. The rest are counted.
 CHANGES_LISTED = 10
@@ -83,6 +84,7 @@ def _overlaps(one: dict, other: dict) -> bool:
 
 
 def _listing(changes: list[dict], picked: int) -> str:
+    note_names(pair[end] for entry in changes for pair in entry["renames"] for end in ("from", "to"))
     text = "Recent changes, newest first:\n"
     for number, entry in enumerate(changes[:CHANGES_LISTED], 1):
         marker = "  <- this one" if number == picked else ""
@@ -111,10 +113,10 @@ async def undo_change(
     """Undo a recent move or rename, putting files back under their old names and folders.
 
     The first call returns a PREVIEW: the recent changes, numbered from 1 (the newest),
-    and what undoing the chosen one would do. change picks one from that list. Show the
-    preview to the user. Once they say yes, call again with the same change, confirm=true
-    and the preview_code it printed. Without that code, or if anything changed since,
-    nothing is undone and a new preview comes back.
+    and what undoing the chosen one would do. change picks one from that list. Get the
+    user's yes the way the preview asks, then call again with the same change, confirm=true
+    and the preview_code it printed. Without them, or if anything changed since, nothing is
+    undone and a new preview comes back.
     An older change cannot be undone while a newer one still touches the same files; the
     preview says which to undo first. Nothing is ever replaced: a file whose old name is
     taken is skipped and kept for a later try. Copies are not recorded, so they cannot
@@ -184,7 +186,9 @@ async def undo_change(
             restorable.append((old, new, pair))
 
     restores = [(new, old) for old, new, _ in restorable]
-    action = f"undo {entry['id']}"
+    # The files that would leave the history are part of the yes too: one that
+    # goes missing after the preview was shown there as staying.
+    action = "\n".join([f"undo {entry['id']}", *gone])
     states = {new: file_state(new) for new, _ in restores}
     done_word = "moved" if kind in (FILE_MOVE, FOLDER_MOVE) else "renamed"
     stop = ""
@@ -193,8 +197,12 @@ async def undo_change(
 
     if not confirm or stop:
         result = stop + listing + f"\nPREVIEW -- Undo change {change}, from {when}:\n\n"
+        folder = None
         for old, new, _ in restorable:
             if kind == FILE_RENAME:
+                if new.parent != folder:
+                    folder = new.parent
+                    result += f"In {os.path.join(folder, '')}\n"
                 result += f"  {new.name}\n  -> {old.name}\n\n"
             else:
                 result += f"  {new}\n  -> {old}\n\n"
@@ -220,15 +228,13 @@ async def undo_change(
             return result + "Nothing can be restored from this change now."
         if not restores:
             # Still a yes to ask for: removing them is what stops undo getting stuck.
-            return result + _approval_lines(action, []).lstrip("\n") + (
-                "remove these from the history."
-            )
+            return result + _approval_lines(
+                action, [], "remove these from the history", button="Remove from the history"
+            ).lstrip("\n")
         doing = "Renaming" if kind == FILE_RENAME else "Moving"
-        return (
-            result
-            + _approval_lines(action, restores, doing=doing).lstrip("\n")
-            + f"these {len(restores)} file(s) back."
-        )
+        return result + _approval_lines(
+            action, restores, f"put {these_files(restores)} back", doing, "Undo this change"
+        ).lstrip("\n")
 
     restored = 0
     errors: list[str] = []

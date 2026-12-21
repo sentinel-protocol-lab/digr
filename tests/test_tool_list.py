@@ -8,17 +8,31 @@ import pytest
 
 from digr.server import create_server
 
-MANIFEST = Path(__file__).resolve().parents[1] / "manifest.json"
+ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = ROOT / "manifest.json"
 
 
 @pytest.mark.asyncio
-async def test_tool_count_is_17_and_manifest_json_matches_the_server():
+async def test_tool_count_is_19_and_manifest_json_matches_the_server():
     served = {tool.name for tool in await create_server().list_tools()}
     listed = [tool["name"] for tool in json.loads(MANIFEST.read_text())["tools"]]
 
-    assert len(served) == 17
+    assert len(served) == 19
     assert len(listed) == len(set(listed))
     assert set(listed) == served
+
+
+@pytest.mark.asyncio
+async def test_every_tool_that_needs_a_yes_leaves_how_to_the_preview():
+    """In an app that shows cards, a yes in the chat isn't one."""
+    needs_a_yes = [
+        tool for tool in await create_server().list_tools()
+        if {"confirm", "preview_code"} <= set(tool.input_schema["properties"])
+    ]
+
+    assert len(needs_a_yes) == 7
+    for tool in needs_a_yes:
+        assert "the way the preview asks" in " ".join(tool.description.split()), tool.name
 
 
 @pytest.mark.asyncio
