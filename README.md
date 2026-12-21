@@ -11,6 +11,8 @@ It searches across all your sample folders, detects BPM and key,
 and helps you organise thousands of files without manual browsing.
 
 Everything runs locally: nothing is uploaded, and nothing is used to train AI.
+The only thing Digr looks up online is whether there's a newer version of Digr
+(see [Updates](#updates)).
 
 Free to use, with every tool included. No account or license key needed.
 
@@ -51,6 +53,14 @@ Download `install-mac.command` from [Releases](https://github.com/sentinel-proto
 > If macOS says it can't verify the file (web download only): right-click → **Open** → **Open**. This one-time step is not needed for USB installs.
 
 Installs `uv`, registers the server in Claude Desktop, and restarts it automatically.
+
+### Updates
+
+Digr doesn't update itself. At most once a day, while you're using it, Digr asks GitHub if there's a newer version, and your assistant tells you if there is. Nothing about your samples, folders or searches is sent. GitHub sees your internet address, as with any website you visit.
+
+To update, download the new version from the [releases page](https://github.com/sentinel-protocol-lab/digr/releases/latest) and install it the same way you did the first time. Your library folders and settings are kept.
+
+To switch the check off in Claude Desktop, go to **Settings** → **Extensions** → **Digr** and turn off "Check for new versions". If you installed Digr another way, set `DIGR_UPDATE_CHECK=0` in its environment settings.
 
 ## Configuration
 

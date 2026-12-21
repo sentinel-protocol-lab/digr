@@ -14,6 +14,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import mido
 import pytest
@@ -546,6 +547,20 @@ async def test_off_means_no_question_and_no_line(github, monkeypatch, setting):
     assert "available" not in reply
     assert github.requests == []
     assert _saved() == {"latest": "1.4.0"}
+
+
+def test_claude_desktop_has_the_switch_and_it_is_on_by_default():
+    manifest = json.loads(
+        (Path(__file__).resolve().parents[1] / "manifest.json").read_text(encoding="utf-8")
+    )
+    switch = manifest["user_config"]["check_for_updates"]
+
+    assert switch["type"] == "boolean"
+    assert switch["default"] is True
+    assert switch["title"] == "Check for new versions"
+    # The very text Digr takes for a switch the app left unfilled.
+    passed_on = manifest["server"]["mcp_config"]["env"]
+    assert passed_on == {"DIGR_UPDATE_CHECK": _updates.UNFILLED_SWITCH}
 
 
 def test_a_digr_that_is_asking_can_still_close(github):
