@@ -13,14 +13,15 @@ from mcp.server.apps import Apps, client_supports_apps
 from mcp.server.mcpserver import Context
 from mcp_types import CallToolResult, TextContent
 
-from . import _rename_log, _shared
+from . import _rename_log, _shared, _updates
 
 CARD = "ui://digr/confirm.html"
 
 
 class ConfirmCard(Apps):
     """The card's tools and page, and a note on each tool call: whether its app
-    shows cards, and what the call printed."""
+    shows cards, and what the call printed. The update notice is added here too,
+    as the one place every reply passes through."""
 
     async def intercept_tool_call(self, params, ctx, call_next):
         call = _shared.ToolCall(shows_cards=client_supports_apps(ctx))
@@ -32,6 +33,8 @@ class ConfirmCard(Apps):
         if call.preview_code and isinstance(result, CallToolResult):
             printed = "".join(c.text for c in result.content if isinstance(c, TextContent))
             _shared.keep_card_text(call, printed)
+        # After the card's text is kept, so a card can never show the notice.
+        _updates.add_notice(params.name, result)
         return result
 
 
@@ -89,9 +92,9 @@ async def confirm_change(preview_code: str, ctx: Context, go_ahead: bool | None 
     return _rename_log.APPROVED if go_ahead else _rename_log.CANCELLED
 
 
-# Self-contained on purpose: Digr makes no internet connections, so the page
-# loads nothing. Everything Digr sends is put in as plain text, never as HTML,
-# so a file's name can't change the card.
+# Self-contained on purpose: the page loads nothing from the internet.
+# Everything Digr sends is put in as plain text, never as HTML, so a file's
+# name can't change the card.
 PAGE = """<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Digr</title><style>
 :root { color-scheme: light dark; }
