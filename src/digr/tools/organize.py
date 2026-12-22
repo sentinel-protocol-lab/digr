@@ -994,12 +994,12 @@ async def rename_with_metadata(
     confirm: bool = False,
     preview_code: str = "",
 ) -> str:
-    """Rename audio samples by adding a prefix and/or appending detected BPM and musical key.
+    """Rename audio samples by adding a prefix and/or appending an estimated BPM and musical key.
 
     First call returns a PREVIEW of old -> new names. Get the user's yes the way the preview
     asks, then call again with confirm=true and the preview_code it printed. Without them, or
     if anything changed since, nothing is renamed and a new preview comes back.
-    Prefix-only renaming needs no audio analysis. BPM/key detection requires the [audio] extras.
+    Prefix-only renaming needs no audio analysis. Estimating BPM or key requires the [audio] extras.
     A file is never renamed onto a name that is already taken: it is skipped and listed.
     Every rename can be undone with undo_change.
 

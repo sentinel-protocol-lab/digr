@@ -38,7 +38,7 @@
     },
     {
       "name": "search_samples_by_bpm",
-      "description": "Search samples and detect BPM for each result"
+      "description": "Search by tempo, using the tempo in the name or estimating it from the audio"
     },
     {
       "name": "list_libraries",
@@ -58,7 +58,7 @@
     },
     {
       "name": "analyze_sample",
-      "description": "Detect BPM and musical key of an audio sample"
+      "description": "Estimate the tempo and musical key of a sample, or read them from its name"
     },
     {
       "name": "read_midi",
@@ -66,19 +66,19 @@
     },
     {
       "name": "collect_samples",
-      "description": "Copy or move samples by keyword into a destination folder"
+      "description": "Copy or move samples by keyword into a destination folder. Give a full folder path; Digr creates the folder if it doesn't exist."
     },
     {
       "name": "copy_samples",
-      "description": "Copy or move specific files by path into a destination folder"
+      "description": "Copy or move specific files by path into a destination folder. Give a full folder path; Digr creates the folder if it doesn't exist."
     },
     {
       "name": "collect_search_results",
-      "description": "Copy or move samples by result number from the last search or folder listing"
+      "description": "Copy or move samples by result number and search code, from a search or folder listing. Give a full folder path; Digr creates the folder if it doesn't exist."
     },
     {
       "name": "rename_with_metadata",
-      "description": "Rename samples by appending detected BPM and/or key"
+      "description": "Rename samples: add a prefix, and an estimated tempo or key if asked"
     },
     {
       "name": "undo_change",
@@ -86,7 +86,7 @@
     },
     {
       "name": "sort_samples",
-      "description": "Sort samples into categorized subfolders"
+      "description": "Sort samples into categorized subfolders. Give a full folder path; Digr creates the folder if it doesn't exist."
     },
     {
       "name": "move_folder",
