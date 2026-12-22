@@ -50,9 +50,10 @@ def _ticks_to_bar_beat(ticks: int, ticks_per_beat: int, beats_per_bar: int = 4) 
 
 
 async def analyze_sample(filepath: str) -> str:
-    """Detect BPM and musical key of an audio sample.
+    """Estimate the tempo and musical key of an audio sample, or read them from its name.
 
-    Returns tempo, estimated key, duration, and sample rate.
+    Returns tempo, key, duration, and sample rate. The reply says when a tempo or key was
+    read from the name; any other is an estimate from the audio.
     Requires the [audio] extras.
     """
     # If the heavy audio stack is still cold-loading in the background, return a

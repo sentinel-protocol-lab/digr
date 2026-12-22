@@ -393,8 +393,9 @@ async def search_samples(keyword: str, max_results: int = 100) -> str:
 
     Results are grouped by folder: each folder is printed once with its full
     path, and a file's full path is the folder line above it plus its name.
-    The header gives the real total ("showing 100 of 422"). Use the result
-    numbers and the search code with collect_search_results.
+    The header gives the total ("showing 100 of 422"), or "at least" when the
+    search ran out of time. Use the result numbers and the search code with
+    collect_search_results.
     """
     outcome = search_libraries(keyword, max_results, allow_partial=True)
     matches = outcome.matches
@@ -678,7 +679,7 @@ async def search_samples_by_bpm(
     max_bpm: int | None = None,
     max_results: int = 20,
 ) -> str:
-    """Search for samples by keyword and automatically detect BPM for each result.
+    """Search samples by keyword and tempo, using the tempo in the name or estimating it from the audio.
 
     Pass min_bpm and/or max_bpm to search a tempo RANGE, e.g. min_bpm=170,
     max_bpm=178 for "shakers between 170 and 178 BPM". A range typed straight
@@ -687,16 +688,16 @@ async def search_samples_by_bpm(
 
     With a range, results are already filtered to samples whose filename or
     folder carries an in-range tempo, so this shows that label as the BPM
-    and detects each one only to confirm it. It ALSO runs detection on
+    and estimates each one's tempo only to confirm it. It ALSO estimates the tempo of
     matching files that carry NO tempo label at all, offering any whose
-    detected tempo (allowing an exact half/double reading) lands in range as
+    estimate (allowing an exact half/double reading) lands in range as
     a candidate worth auditioning -- clearly separated from the confirmed,
     labelled matches and never asserted as certain. That's the real
     value: keyword search can only ever find a labelled range.
 
-    Without a range, every match is detected and shown as before. Recommended
-    5-20 results for speed. Results are balanced across all configured
-    libraries.
+    Without a range, the best matches are shown, up to max_results, each with
+    its tempo if one was found. Recommended 5-20 results for speed. Results are
+    balanced across all configured libraries.
 
     Results are grouped by folder, with each folder's full path printed once;
     a file's full path is the folder line above it plus its name. Use the

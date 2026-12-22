@@ -13,10 +13,6 @@ __pycache__/
 .github/
 .gitignore
 
-# Docker (not needed in bundle)
-Dockerfile
-docker-compose.yml
-
 # Tests and dev files
 tests/
 *.test.py
@@ -37,14 +33,11 @@ Thumbs.db
 .idea/
 
 # Dev-only project files
+.claude/
 CLAUDE.md
 generate_meeting_pdf.py
 build_mcpb.py
 release_notes.py
+glama.json
 benchmark_audio.py
 _librosa_backup/
-
-# Standalone installers (distributed separately alongside .mcpb)
-install.bat
-install.ps1
-install-mac.command

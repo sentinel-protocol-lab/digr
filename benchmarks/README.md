@@ -116,6 +116,15 @@ is built to stress it. Treat 39% as the number that matters when judging
 whether the detector is good enough, and the corpus figures as the number
 that matters when judging whether a change to the detector is a regression.
 
+Measured again on **15 September 2026**, after a fix to how the tempo is
+chosen: **45.2% exact** on 500 loops and **44.5%** on 1,000 others. These come
+from a stricter list of files, so they can't be compared with the 39% above.
+On that stricter list the fix itself added 1.4 points on the 500 and 0.1 on
+the 1,000.
+
+When a file's name gives its tempo, Digr uses that and not the estimate, so
+these figures matter for files whose names don't say.
+
 ## Relationship to `benchmark_audio.py`
 
 The `benchmark_audio.py` script at the repository root does a complementary

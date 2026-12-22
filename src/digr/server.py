@@ -99,7 +99,7 @@ def create_server(config: Config | None = None) -> MCPServer:
             "printed under the SAME list, so the copy uses that list and not another chat's\n"
             "- Results are grouped by folder. Each folder is printed once, with its full "
             "path, and a file's full path is the folder line above it plus its name\n"
-            "- Use analyze_sample for BPM/key detection on a specific file path\n"
+            "- Use analyze_sample to estimate the BPM and key of a specific file path\n"
             "- All organize tools (collect_samples, copy_samples, sort_samples, "
             "rename_with_metadata, move_folder, undo_change) use two-phase confirm: first "
             "call previews, second call with confirm=true executes\n"
