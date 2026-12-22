@@ -2,6 +2,44 @@
 
 All notable changes to Digr are documented here.
 
+## [Unreleased]
+
+### Added
+- Move or rename a whole folder, to another drive too. A long move goes in steps, and you can carry on or cancel.
+- Undo for moves as well as renames: ask Digr for your recent changes and pick one. This replaces `undo_rename`.
+- In Claude Desktop, moves, renames and undos wait for you to press a button in the chat.
+- Digr tells you when there's a newer version. At most once a day it asks GitHub for the latest version number; nothing about your samples is sent. You can switch it off in Digr's settings.
+- Give a file a new name while copying or moving it, or leave files out.
+
+### Changed
+- Results are grouped by folder, and the header usually gives the real total. A script that reads the old `Path:` lines needs updating.
+- Copying by number uses the code printed under that list, so two chats can't mix up their results.
+- Moving and renaming need the preview's code, so only what you saw gets changed. An app that says it can show Digr's button but doesn't can't move, rename or undo.
+- A destination must be a full folder path, or start with `~`.
+- When a name is taken, the new file is named after the folder it came from, such as `kick (909 Kit).wav`. A file that's already there is left alone.
+- A silent or nearly silent file gets no key, and no "0.0" tempo. A tempo written with "BPM" in a file's name counts from 30 to 300.
+
+### Fixed
+- Key estimates for low bass notes are more accurate.
+- Renaming no longer adds a tempo twice when there's a dot before it in the name.
+
+### Removed
+- The one-click installers. Install the `.mcpb` instead; if you used one, first follow the steps under "If you used a one-click installer" below. The Docker files have gone too.
+- The "Sample Library Paths" box in Claude Desktop, which did nothing. Ask Claude to add a folder instead.
+
+### Security
+- Updated two packages Digr uses (`pyjwt` and `opentelemetry-api`).
+
+### If you used a one-click installer
+Digr 1.3.1 and earlier also came with installers (`install.bat` and `install-mac.command`). They're gone. If you used one, take that Digr out before you install the `.mcpb`, or you'll have two.
+
+1. Quit Claude Desktop completely. (Windows: right-click its icon near the clock, then Quit.)
+2. Open `claude_desktop_config.json` in TextEdit or Notepad. Mac: `~/Library/Application Support/Claude/`. Windows: `%APPDATA%\Claude\`, or `%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Roaming\Claude\`.
+3. Make a copy of the file. Then, under `"mcpServers"`, delete the whole `"digr": { … }` part, with the comma after it, and nothing else. If it was the last one in the list, it has no comma after it: delete the comma before it instead.
+4. Save, open Claude Desktop, and install the `.mcpb`.
+
+Your library folders are kept: they're stored somewhere else.
+
 ## [1.3.1] - 2026-09-28
 
 ### Fixed

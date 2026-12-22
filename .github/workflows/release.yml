@@ -55,12 +55,19 @@ jobs:
 
             ## Install
 
-            ### Claude Desktop (recommended)
-            1. Download `digr-${{ steps.version.outputs.version }}.mcpb` below
-            2. Open Claude Desktop → **Settings** → **Extensions** → **Install Extension**
-            3. Select the `.mcpb` file — done!
+            1. Download `digr-${{ steps.version.outputs.version }}.mcpb` below.
+            2. In Claude Desktop, go to **Settings** → **Desktop app** and select **Manage** next to **Extensions**. If your Settings menu has an **Extensions** row, select that instead.
+            3. Drag the `.mcpb` file onto that page, select **Install**, then confirm.
 
-            See [README](https://github.com/${{ github.repository }}/blob/main/README.md) for full configuration options.
+            See the [README](https://github.com/${{ github.repository }}/blob/main/README.md) for how to add your own folders.
+
+            ## Hear about updates and new tools
+
+            Digr doesn't update itself automatically. To find out when there's an update or security fix, subscribe to our email list and we'll let you know. You'll also be first to hear about the new tools coming from the team behind Digr. That's all we'll send; no noise.
+
+            [Sentinel Protocol / Digr](https://sentinelprotocol.co.uk/digr/#subscribe)
+
+            To get a notification from GitHub when a new version of Digr comes out, choose Watch → Custom → Releases at the top of the repo page.
           files: |
             dist/digr-${{ steps.version.outputs.version }}.mcpb
           draft: true
