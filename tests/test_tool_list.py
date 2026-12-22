@@ -1,7 +1,8 @@
-"""The tools the server offers, and the list in manifest.json that app
-stores and installers read, must agree."""
+"""The tools the server offers, and the lists of them in manifest.json and the
+README that app stores and people read, must agree."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -10,6 +11,7 @@ from digr.server import create_server
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "manifest.json"
+README = ROOT / "README.md"
 
 
 @pytest.mark.asyncio
@@ -20,6 +22,16 @@ async def test_tool_count_is_19_and_manifest_json_matches_the_server():
     assert len(served) == 19
     assert len(listed) == len(set(listed))
     assert set(listed) == served
+
+
+@pytest.mark.asyncio
+async def test_the_readmes_table_lists_the_tools_the_server_offers():
+    """People and directories read it, and nothing else notices an old name in it."""
+    served = {tool.name for tool in await create_server().list_tools()}
+    listed = re.findall(r"^\| `(\w+)` \|", README.read_text(encoding="utf-8"), re.MULTILINE)
+
+    # confirm_change is for the card's own buttons, so nobody asks for it by name.
+    assert sorted(listed) == sorted(served - {"confirm_change"})
 
 
 @pytest.mark.asyncio
