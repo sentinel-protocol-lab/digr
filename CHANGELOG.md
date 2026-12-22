@@ -28,7 +28,7 @@ All notable changes to Digr are documented here.
 ### Removed
 - The one-click installers. Install the `.mcpb` instead; if you used one, first follow the steps under "If you used a one-click installer" below. The Docker files have gone too.
 - The "Sample Library Paths" box in Claude Desktop, which did nothing. Ask Claude to add a folder instead.
-- Linux, from the systems listed for Claude Desktop, because Digr hasn't been tested there.
+- Linux, from the systems listed for Claude Desktop, because Digr hasn't been tried in Claude Desktop on Linux.
 
 ### Security
 - Updated two packages Digr uses (`pyjwt` and `opentelemetry-api`).
@@ -36,11 +36,11 @@ All notable changes to Digr are documented here.
 ### If you used a one-click installer
 Digr 1.3.1 and earlier also came with installers (`install.bat` and `install-mac.command`). They're gone. If you used one, take that Digr out before you install the `.mcpb`, or you'll have two.
 
-1. Quit Claude Desktop completely. Mac: press Cmd+Q. Windows: right-click its icon near the clock, then Quit.
+1. Quit Claude Desktop completely. Mac: click Claude Desktop, then press Cmd+Q. Windows: right-click its icon near the clock, then Quit.
 2. Open the folder with Claude Desktop's settings. It's normally hidden, so:
    - **Mac:** in Finder, choose **Go** → **Go to Folder** and paste `~/Library/Application Support/Claude/`.
    - **Windows:** paste `%APPDATA%\Claude\` into File Explorer's address bar. If there's no such folder, or its file has no `"digr"` in it, open `%LOCALAPPDATA%\Packages\`, then the folder whose name starts with `Claude_`, then `LocalCache\Roaming\Claude\`.
-3. Make a copy of `claude_desktop_config.json`, then open the original in TextEdit or Notepad. Under `"mcpServers"`, delete the whole `"digr": { … }` part, with the comma after it, and nothing else. If it was the last one in the list, it has no comma after it: delete the comma before it instead.
+3. Make a copy of `claude_desktop_config.json`, then open the original in TextEdit or Notepad. Under `"mcpServers"`, delete the whole `"digr": { … }` part, with the comma after it, and nothing else. If it was the last one in the list, it has no comma after it: delete the comma before it instead. If it's the only one, there's no comma to delete.
 4. Save, open Claude Desktop, and install the `.mcpb`.
 
 Your library folders are kept: they're stored somewhere else.
