@@ -1,11 +1,14 @@
 """What a release needs: one version number everywhere, and what's new in it."""
 
 import json
+import struct
 import tomllib
+import zipfile
 from pathlib import Path
 
 import pytest
 
+import build_mcpb
 import release_notes
 from digr import __version__
 
@@ -112,3 +115,26 @@ def test_a_code_file_without_a_version_stops_the_build(monkeypatch, tmp_path):
 
 def test_the_version_in_the_code_today_passes():
     release_notes.check_version(__version__)
+
+
+def test_the_bundle_holds_the_icon_the_manifest_names(monkeypatch, tmp_path):
+    """Claude Desktop shows only an icon packed inside the .mcpb, and says
+    nothing when it is missing."""
+    monkeypatch.setattr(build_mcpb, "DIST_DIR", tmp_path)
+
+    with zipfile.ZipFile(build_mcpb.build_mcpb()) as bundle:
+        icon = bundle.read(json.loads(bundle.read("manifest.json"))["icon"])
+
+    assert icon.startswith(b"\x89PNG\r\n\x1a\n")
+    # A PNG's width and height come first in it, at a fixed place.
+    assert struct.unpack(">II", icon[16:24]) == (512, 512)
+
+
+def test_every_box_in_claude_desktops_settings_is_passed_on_to_digr():
+    """A box that isn't passed on looks like a setting and does nothing."""
+    manifest = json.loads(_read("manifest.json"))
+    passed_on = json.dumps(manifest["server"]["mcp_config"])
+
+    assert manifest["user_config"]
+    for box in manifest["user_config"]:
+        assert f"${{user_config.{box}}}" in passed_on, box

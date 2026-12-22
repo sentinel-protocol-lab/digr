@@ -3,10 +3,22 @@
   "name": "digr",
   "display_name": "Digr",
   "version": "1.3.1",
-  "description": "Search your sample library by describing what you want. BPM/key detection, MIDI reading, and AI-powered organisation across multiple libraries.",
+  "description": "Digr searches your sample library in plain words, right inside Claude Desktop. Free. Runs locally.",
+  "long_description": "You know the sound you want, and it's somewhere in your folders. Digr doesn't generate or change audio. It finds the samples you already own, all you do is ask Claude.\n\nStart with \"Use Digr to…\" and say the rest in your own words. Claude runs the searches, and Digr reads your file and folder names, including the shorthand packs use, like SD for snare and HH for hi-hat, and brings back what matches, with where each file sits. Ask for a tempo range and Digr uses the tempo in the name, or estimates it from the audio where the name doesn't say. Digr reads MIDI files too: tempo, time signature and notes, bar by bar.\n\nThen the jobs after the search. Digr can copy what it found into a new folder, sort a folder into Kicks, Snares, Bass and the rest by name, rename files with a prefix, move whole folders, undo recent moves and renames, or count what's in a folder. Copying is the default, so your originals stay where they are. Moving and renaming always come with a preview for you to approve first. For a copy, ask to see the preview.\n\nClaude can't hear. It reads the names, and Digr's estimates where you ask for them, then tells you what it found and what it isn't sure of. Digr has no player: you listen in your DAW or file browser, and choose. Everything that makes the track sound right happens after that: chopping, layering, arranging, mixing, mastering. That's your ears and your experience.\n\nDigr reads names, so the clearer your file names, the more it finds. Digr works alongside any DAW, or none. Digr runs locally. It never uploads your sounds and doesn't train any AI.\n\nFree. Works with Claude Desktop (including the free plan).",
+  "icon": "icon.png",
   "author": {
     "name": "Sentinel Protocol Lab"
   },
+  "homepage": "https://sentinelprotocol.co.uk/digr/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sentinel-protocol-lab/digr"
+  },
+  "support": "https://github.com/sentinel-protocol-lab/digr/issues",
+  "privacy_policies": [
+    "https://sentinelprotocol.co.uk/privacy-policy",
+    "https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement"
+  ],
   "license": "BUSL-1.1",
   "server": {
     "type": "uv",
@@ -98,12 +110,6 @@
     }
   ],
   "user_config": {
-    "libraries": {
-      "type": "string",
-      "title": "Sample Library Paths",
-      "description": "JSON object mapping library names to paths, e.g. {\"My Samples\": \"/path/to/samples\"}. Leave empty for auto-detection.",
-      "required": false
-    },
     "check_for_updates": {
       "type": "boolean",
       "title": "Check for new versions",
@@ -113,7 +119,7 @@
     }
   },
   "compatibility": {
-    "platforms": ["darwin", "win32", "linux"],
+    "platforms": ["darwin", "win32"],
     "runtimes": {
       "python": ">=3.11"
     }
