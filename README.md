@@ -45,8 +45,8 @@ Results vary with the Claude model you use:
 ### Claude Desktop
 
 1. Download the latest `.mcpb` file from [Releases](https://github.com/sentinel-protocol-lab/digr/releases).
-2. In Claude Desktop, go to **Settings** → **Desktop app** and select **Manage** next to **Extensions**. If your Settings menu has an **Extensions** row, select that instead.
-3. Drag the `.mcpb` file onto that page, select **Install**, then confirm.
+2. Double-click the file. Claude Desktop opens and asks if you want to install Digr. If it doesn't, drag the file onto the Claude Desktop window.
+3. Select **Install**, then confirm.
 
 The first time Claude uses each part of Digr, it asks your permission. Choose **Always allow** and it stops asking.
 
@@ -56,7 +56,7 @@ Updates aren't automatic. When a new version comes out, download it from the [re
 
 At most once a day, while you're using it, Digr asks GitHub if there's a newer version, and Claude tells you if there is. Nothing about your samples, folders or searches is sent. GitHub sees your internet address, as with any website you visit.
 
-To switch the check off in Claude Desktop, open the **Extensions** page (see Install), choose **Digr**, and turn off "Check for new versions". If you installed Digr another way, set `DIGR_UPDATE_CHECK=0` in its environment settings. Each installed copy has its own switch.
+To switch the check off in Claude Desktop, go to **Settings** → **Desktop app**, select **Manage** next to **Extensions**, choose **Digr**, and turn off "Check for new versions". If you installed Digr another way, set `DIGR_UPDATE_CHECK=0` in its environment settings. Each installed copy has its own switch.
 
 To get a notification from GitHub when a new version of Digr comes out, choose Watch → Custom → Releases at the top of the repo page. You can also hear about updates by email (below).
 
@@ -109,7 +109,7 @@ If you run Digr outside Claude Desktop, `DIGR_NO_AUTO_DETECT=1` in its environme
 
 The `.mcpb` includes everything. If you run Digr from the source code, tempo and key need the extra parts: `pip install ".[audio]"`.
 
-Nothing is moved or renamed without a preview first, and you approve it: in Claude Desktop, with a button in the chat. Copying leaves your originals alone, so Claude may copy straight away; say "show me the preview first" to see it. Digr remembers your last 50 moves and renames, and `undo_change` can put one back unless a newer change touched the same files. Copies aren't recorded.
+Nothing is moved or renamed without a preview first. In Claude Desktop, you approve it with a button in the chat. Copying leaves your originals alone, so Claude may copy straight away; say "show me the preview first" to see it. Digr remembers your last 50 moves and renames, and can undo one unless a newer change touched the same files. Copies aren't recorded.
 
 Search results and folder listings are grouped by folder: each folder is
 printed once with its full path, and a file's full path is the folder line

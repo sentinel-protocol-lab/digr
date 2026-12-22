@@ -56,8 +56,8 @@ jobs:
             ## Install
 
             1. Download `digr-${{ steps.version.outputs.version }}.mcpb` below.
-            2. In Claude Desktop, go to **Settings** → **Desktop app** and select **Manage** next to **Extensions**. If your Settings menu has an **Extensions** row, select that instead.
-            3. Drag the `.mcpb` file onto that page, select **Install**, then confirm.
+            2. Double-click the file. Claude Desktop opens and asks if you want to install Digr. If it doesn't, drag the file onto the Claude Desktop window.
+            3. Select **Install**, then confirm.
 
             See the [README](https://github.com/${{ github.repository }}/blob/main/README.md) for how to add your own folders.
 

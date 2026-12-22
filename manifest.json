@@ -86,7 +86,7 @@
     },
     {
       "name": "sort_samples",
-      "description": "Sort samples into categorized subfolders. Give a full folder path; Digr creates the folder if it doesn't exist."
+      "description": "Sort samples into categorised subfolders. Give a full folder path; Digr creates the folder if it doesn't exist."
     },
     {
       "name": "move_folder",
