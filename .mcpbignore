@@ -33,6 +33,7 @@ Thumbs.db
 .idea/
 
 # Dev-only project files
+.claude/
 CLAUDE.md
 generate_meeting_pdf.py
 build_mcpb.py
