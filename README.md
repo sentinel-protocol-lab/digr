@@ -52,7 +52,7 @@ The first time Claude uses each part of Digr, it asks your permission. Choose **
 
 ### Updating
 
-Updates aren't automatic. When a new version comes out, download it from the [releases page](https://github.com/sentinel-protocol-lab/digr/releases/latest) and install it the same way you did the first time. Your library folders and settings are kept, because they're stored separately from Digr itself.
+Updates aren't automatic. When a new version comes out, download it from the [releases page](https://github.com/sentinel-protocol-lab/digr/releases/latest) and install it the same way you did the first time. Your library folders and settings are kept, because they're stored separately from Digr itself. If you used a one-click installer before, first follow the steps in the [changelog](CHANGELOG.md#if-you-used-a-one-click-installer).
 
 At most once a day, while you're using it, Digr asks GitHub if there's a newer version, and Claude tells you if there is. Nothing about your samples, folders or searches is sent. GitHub sees your internet address, as with any website you visit.
 
@@ -92,7 +92,7 @@ If you run Digr outside Claude Desktop, `DIGR_NO_AUTO_DETECT=1` in its environme
 | `list_libraries` | Show configured library locations and status |
 | `list_folders` | List top-level folders across all libraries |
 | `count_samples_in_folder` | Count samples in a specific folder |
-| `list_all_samples_in_folder` | List the samples in a folder, sorted, with the real total |
+| `list_all_samples_in_folder` | List the samples in a folder, sorted, with the total |
 | `collect_samples` | Copy/move samples by keyword |
 | `copy_samples` | Copy/move specific files by path |
 | `collect_search_results` | Copy/move by result number, with the search code printed under the list |

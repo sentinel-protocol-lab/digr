@@ -51,7 +51,7 @@ jobs:
 
             ${{ steps.changelog.outputs.whats_new }}
 
-            Updating? Install it the same way you did the first time. Your library folders and settings are kept.
+            Updating? Install it the same way you did the first time. Your library folders and settings are kept. If you used a one-click installer before, first follow the steps in the [changelog](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md#if-you-used-a-one-click-installer).
 
             ## Install
 

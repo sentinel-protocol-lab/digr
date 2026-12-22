@@ -91,15 +91,6 @@ still synthetic. Measured separately on **8 September 2026**, n=500, against
 "a private local library of commercial sample packs (not committed — that is
 the point: real, messy, at scale)": raw `detect_tempo` scored **39% exact**.
 
-Measured again on **15 September 2026**, after a fix to how the tempo is
-chosen: **45.2% exact** on 500 loops and **44.5%** on 1,000 others. These come
-from a stricter list of files, so they can't be compared with the 39% above.
-On that stricter list the fix itself added 1.4 points on the 500 and 0.1 on
-the 1,000.
-
-When a file's name gives its tempo, Digr uses that and not the estimate, so
-these figures are about files whose names don't say.
-
 **Method:** ground truth came from strict filename tempo labels, keeping only
 files whose duration is a whole bar-count at that label (this drops one-shots
 and pads that merely inherited a pack tempo rather than stating their own).
@@ -124,6 +115,15 @@ over-represented relative to real audio precisely because the binary corpus
 is built to stress it. Treat 39% as the number that matters when judging
 whether the detector is good enough, and the corpus figures as the number
 that matters when judging whether a change to the detector is a regression.
+
+Measured again on **15 September 2026**, after a fix to how the tempo is
+chosen: **45.2% exact** on 500 loops and **44.5%** on 1,000 others. These come
+from a stricter list of files, so they can't be compared with the 39% above.
+On that stricter list the fix itself added 1.4 points on the 500 and 0.1 on
+the 1,000.
+
+When a file's name gives its tempo, Digr uses that and not the estimate, so
+these figures matter for files whose names don't say.
 
 ## Relationship to `benchmark_audio.py`
 

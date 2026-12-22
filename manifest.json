@@ -54,7 +54,7 @@
     },
     {
       "name": "list_all_samples_in_folder",
-      "description": "List the samples in a folder, sorted, with the real total"
+      "description": "List the samples in a folder, sorted, with the total"
     },
     {
       "name": "analyze_sample",
