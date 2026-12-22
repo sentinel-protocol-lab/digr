@@ -2,7 +2,7 @@
 
 All notable changes to Digr are documented here.
 
-## [Unreleased]
+## [1.4.0] - 2026-12-22
 
 ### Added
 - Move or rename a whole folder, to another drive too. A long move goes in steps, and you can carry on or cancel.
